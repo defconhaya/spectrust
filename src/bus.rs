@@ -39,6 +39,20 @@ const SA_LD_RET: u16 = 0x053F;
 /// Frames the ROM needs to reach the copyright screen
 const BOOT_FRAMES: u64 = 150;
 
+/// Never keep more than this many events nobody has taken
+const MAX_EVENTS: usize = 64;
+
+/// Something the user may want to be told about
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BusEvent {
+    /// The tape started to play in real time
+    TapeStarted,
+    /// The tape reached its end
+    TapeFinished,
+    /// A block was loaded at once (fast load): the number of the block, from 1
+    BlockLoaded(usize),
+}
+
 /// System bus connecting all components
 pub struct Bus {
     /// Z80 CPU
@@ -61,6 +75,8 @@ pub struct Bus {
     frame_no: u64,
     /// Key events to do at a frame number: (frame, row, bit, pressed)
     typing: VecDeque<(u64, usize, u8, bool)>,
+    /// Events not yet taken by the front end
+    events: VecDeque<BusEvent>,
 }
 
 impl Bus {
@@ -77,7 +93,20 @@ impl Bus {
             tape_sound: true,
             frame_no: 0,
             typing: VecDeque::new(),
+            events: VecDeque::new(),
         }
+    }
+
+    /// Take the events that happened since the last call
+    pub fn take_events(&mut self) -> Vec<BusEvent> {
+        self.events.drain(..).collect()
+    }
+
+    fn push_event(&mut self, event: BusEvent) {
+        if self.events.len() >= MAX_EVENTS {
+            self.events.pop_front();
+        }
+        self.events.push_back(event);
     }
 
     /// Put a tape in the tape player. It starts when the ROM loader runs.
@@ -346,8 +375,13 @@ impl Bus {
     pub fn step(&mut self) {
         let ear_before = self.tape.as_ref().map(|t| t.ear());
         if self.tape.is_some() && self.cpu.regs.pc == LD_BYTES {
+            let was_playing = self.tape.as_ref().is_some_and(|t| t.is_playing());
             self.on_loader_entry();
+            if !was_playing && self.tape.as_ref().is_some_and(|t| t.is_playing()) {
+                self.push_event(BusEvent::TapeStarted);
+            }
         }
+        let was_playing = self.tape.as_ref().is_some_and(|t| t.is_playing());
         let before = self.cpu.t_states;
         let mut sys = BusSystem {
             memory: &mut self.memory,
@@ -363,6 +397,9 @@ impl Bus {
             if self.tape_sound && ear_before != Some(tape.ear()) {
                 self.audio.set_tape_ear(self.cpu.t_states, tape.ear());
             }
+            if was_playing && !tape.is_playing() && tape.is_finished() {
+                self.push_event(BusEvent::TapeFinished);
+            }
         }
     }
 
@@ -376,7 +413,9 @@ impl Bus {
         let Some(tape) = self.tape.as_mut() else { return };
         if self.fast_load {
             if let Some(block) = tape.take_standard_block() {
+                let number = tape.blocks_started();
                 self.load_block(&block);
+                self.push_event(BusEvent::BlockLoaded(number));
                 return;
             }
         }
@@ -616,6 +655,46 @@ mod tests {
         bus.step();
         assert_eq!(bus.cpu.regs.pc, 0x0557, "INC D ran: the routine is not skipped");
         assert!(bus.tape.as_ref().unwrap().is_playing());
+    }
+
+    #[test]
+    fn fast_load_reports_the_block_number() {
+        let b = block(0xFF, &[1, 2, 3]);
+        let mut bus = loader_bus(&[&b, &b], 0xFF, true, 3, 0x8000);
+        bus.step();
+        assert_eq!(bus.take_events(), vec![BusEvent::BlockLoaded(1)]);
+        assert!(bus.take_events().is_empty(), "events are taken once");
+        bus.cpu.regs.pc = 0x0556;
+        bus.step();
+        assert_eq!(bus.take_events(), vec![BusEvent::BlockLoaded(2)]);
+    }
+
+    #[test]
+    fn real_time_loading_reports_the_start_and_the_end_of_the_tape() {
+        let b = block(0xFF, &[1, 2, 3]);
+        let mut bus = loader_bus(&[&b], 0xFF, true, 3, 0x8000);
+        bus.fast_load = false;
+        bus.step();
+        assert_eq!(bus.take_events(), vec![BusEvent::TapeStarted]);
+        let mut events = Vec::new();
+        for _ in 0..1000 {
+            bus.frame();
+            events.extend(bus.take_events());
+            if !bus.tape.as_ref().unwrap().is_playing() {
+                break;
+            }
+        }
+        assert_eq!(events, vec![BusEvent::TapeFinished]);
+    }
+
+    #[test]
+    fn untaken_events_are_capped() {
+        let b = block(0xFF, &[1]);
+        let mut bus = loader_bus(&[&b], 0xFF, true, 1, 0x8000);
+        for _ in 0..MAX_EVENTS + 10 {
+            bus.push_event(BusEvent::TapeStarted);
+        }
+        assert_eq!(bus.take_events().len(), MAX_EVENTS);
     }
 
     #[test]

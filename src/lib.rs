@@ -6,7 +6,8 @@ pub mod emulator;
 pub mod bus;
 pub mod snapshot;
 pub mod tape;
+pub mod hud;
 
 pub use emulator::{Cpu, Memory, Video, Audio, Emulator};
 pub use emulator::{SAMPLES_PER_FRAME, SAMPLE_RATE};
-pub use bus::Bus;
+pub use bus::{Bus, BusEvent};

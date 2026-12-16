@@ -8,6 +8,10 @@ use std::io::Write;
 #[cfg(feature = "video")]
 use std::time::{Duration, Instant};
 use spectrust::{snapshot, tape, Bus};
+#[cfg(feature = "video")]
+use spectrust::hud::{self, Hud, Overlay, TapeStatus};
+#[cfg(feature = "video")]
+use sdl3::render::BlendMode;
 
 #[cfg(feature = "video")]
 use sdl3::event::Event;
@@ -78,7 +82,12 @@ fn main() {
     
     #[cfg(feature = "video")]
     {
-        run_with_sdl(bus);
+        // Messages for the HUD to show at the start
+        let mut notes = Vec::new();
+        if let Some(path) = files.snapshot {
+            notes.push(format!("Snapshot: {}", hud::file_name(path)));
+        }
+        run_with_sdl(bus, notes);
     }
     
     #[cfg(not(feature = "video"))]
@@ -104,7 +113,7 @@ fn print_usage() {
 }
 
 #[cfg(feature = "video")]
-fn run_with_sdl(mut bus: Bus) {
+fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
     let sdl_context = match sdl3::init() {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -159,7 +168,16 @@ fn run_with_sdl(mut bus: Bus) {
     let audio_stream = open_audio(&sdl_context);
 
     let mut frame_count = 0u64;
+    let mut fps = 0u32;
     let mut last_fps_time = Instant::now();
+
+    // HUD: the glyphs come from the loaded ROM. It is drawn into an overlay texture.
+    let mut hud = Hud::new(&bus.memory.rom);
+    for note in &notes {
+        hud.push_toast(note);
+    }
+    let mut overlay = Overlay::new(0, 0);
+    let mut hud_texture: Option<sdl3::render::Texture> = None;
     
     // Main emulation loop
     loop {
@@ -171,6 +189,8 @@ fn run_with_sdl(mut bus: Bus) {
             match event {
                 Event::Quit { .. } => quit = true,
                 Event::KeyDown { keycode: Some(Keycode::Escape), .. } => quit = true,
+                Event::KeyDown { keycode: Some(Keycode::F10), repeat: false, .. } => hud.toggle(),
+                Event::KeyDown { keycode: Some(Keycode::F10), .. } | Event::KeyUp { keycode: Some(Keycode::F10), .. } => {}
                 Event::KeyDown { keycode: Some(keycode), .. } => {
                     bus.key_down(keycode);
                 }
@@ -197,9 +217,20 @@ fn run_with_sdl(mut bus: Bus) {
             }
         }
         
-        // Render frame
+        // Update the HUD from this frame
+        for event in bus.take_events() {
+            hud.on_event(event);
+        }
+        hud.tick();
+        hud.set_fps(fps);
+        hud.set_tape(bus.tape.as_ref().map(|t| TapeStatus::of(t, bus.fast_load)));
+        hud.set_peak(samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
+
+        // Render frame, then the HUD on top
         render_frame(&mut canvas, &mut texture, &bus.video);
-        
+        draw_hud(&mut canvas, &texture_creator, &mut hud_texture, &mut overlay, &hud);
+        canvas.present();
+
         // Frame timing
         frame_count += 1;
         let elapsed = frame_start.elapsed();
@@ -212,6 +243,7 @@ fn run_with_sdl(mut bus: Bus) {
             let _ = canvas
                 .window_mut()
                 .set_title(&format!("Spectrust - {} FPS", frame_count));
+            fps = frame_count as u32;
             frame_count = 0;
             last_fps_time = Instant::now();
         }
@@ -298,7 +330,47 @@ fn render_frame(canvas: &mut sdl3::render::WindowCanvas, texture: &mut sdl3::ren
     
     canvas.clear();
     canvas.copy(texture, None, None).unwrap();
-    canvas.present();
+}
+
+/// Draw the HUD over the picture at the native size of the window.
+/// The overlay texture is made again when the window size changes.
+#[cfg(feature = "video")]
+fn draw_hud<'a>(
+    canvas: &mut sdl3::render::WindowCanvas,
+    creator: &'a sdl3::render::TextureCreator<sdl3::video::WindowContext>,
+    texture: &mut Option<sdl3::render::Texture<'a>>,
+    overlay: &mut Overlay,
+    hud: &Hud,
+) {
+    if !hud.is_active() {
+        return;
+    }
+    let Ok((w, h)) = canvas.output_size() else { return };
+    let (w, h) = (w as usize, h as usize);
+    if w == 0 || h == 0 {
+        return;
+    }
+    if overlay.width != w || overlay.height != h {
+        *overlay = Overlay::new(w, h);
+        *texture = None;
+    }
+    if texture.is_none() {
+        let Ok(mut t) = creator.create_texture_streaming(PixelFormat::RGBA32, w as u32, h as u32) else { return };
+        t.set_blend_mode(BlendMode::Blend);
+        *texture = Some(t);
+    }
+    let Some(tex) = texture.as_mut() else { return };
+
+    hud.render(overlay);
+    let row = w * 4;
+    let uploaded = tex.with_lock(None, |buffer: &mut [u8], pitch: usize| {
+        for y in 0..h {
+            buffer[y * pitch..y * pitch + row].copy_from_slice(&overlay.pixels[y * row..(y + 1) * row]);
+        }
+    });
+    if uploaded.is_ok() {
+        let _ = canvas.copy(tex, None, None);
+    }
 }
 
 fn run_capture(mut bus: Bus, output_dir: &str, frames: u32) {
