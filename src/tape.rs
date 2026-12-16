@@ -171,6 +171,16 @@ impl Tape {
         self.playing
     }
 
+    /// Number of blocks on the tape
+    pub fn block_count(&self) -> usize {
+        self.blocks.len()
+    }
+
+    /// Number of blocks started so far. While a block plays, this counts it.
+    pub fn blocks_started(&self) -> usize {
+        self.next.min(self.blocks.len())
+    }
+
     /// True when all blocks are played
     pub fn is_finished(&self) -> bool {
         self.next >= self.blocks.len() && self.queue.is_empty()
