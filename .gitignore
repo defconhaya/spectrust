@@ -1,0 +1,14 @@
+# Build output
+target/
+
+# Local files: ROMs, snapshots, tapes, captures, notes
+*.ROM
+*.rom
+*.z80
+*.sna
+*.tap
+*.tzx
+captures/
+SDL3.dll
+HANDOFF.md
+nul

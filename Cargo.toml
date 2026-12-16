@@ -1,0 +1,22 @@
+[package]
+name = "spectrust"
+version = "0.1.0"
+edition = "2021"
+description = "ZX Spectrum 48K emulator written in Rust"
+license = "MIT"
+
+[dependencies]
+sdl3 = { version = "0.23", optional = true }
+sdl3-sys = { version = "0.7", optional = true }
+
+[features]
+default = ["video"]
+video = ["sdl3", "sdl3-sys"]
+
+[[bin]]
+name = "spectrust"
+path = "src/main.rs"
+
+[lib]
+name = "spectrust"
+path = "src/lib.rs"
