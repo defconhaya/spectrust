@@ -12,6 +12,9 @@ sdl3-sys = { version = "0.7", optional = true }
 [features]
 default = ["video"]
 video = ["sdl3", "sdl3-sys"]
+# HUD font size: 18 px by default, or 12 px, or 9 px
+font12 = []
+font9 = []
 
 [[bin]]
 name = "spectrust"

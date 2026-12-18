@@ -9,7 +9,7 @@ A ZX Spectrum 48K emulator written in Rust. It uses SDL3 for video, sound and ke
 - Keyboard, beeper and AY-3-8912 sound
 - Snapshots: SNA (48K) and Z80 (versions 1, 2 and 3, 48K)
 - Tapes: TAP and TZX, played in real time or loaded at once, with the loading sound
-- HUD with FPS, tape state, sound level and messages (F10 toggles it)
+- A pixel-art CRT frame around the picture, with a volume meter, FPS, tape state and messages
 
 Not done yet: 128K mode, memory contention, 128K snapshots.
 
@@ -21,6 +21,8 @@ The emulator needs the SDL3 library. The tests do not need it.
 cargo build --release
 cargo build --release --no-default-features   # no window, no SDL3
 cargo test --no-default-features
+cargo build --release --features font12       # 12 px text in the HUD (default is 18 px)
+cargo build --release --features font9        # 9 px text in the HUD
 ```
 
 ## ROM
@@ -58,19 +60,18 @@ A tape starts when the ROM loads. With a tape, the emulator types `LOAD ""` for 
 
 The PC keys map to the Spectrum keys. Shift is Caps Shift. Alt is Symbol Shift. Enter is Enter. Esc quits.
 
-F10 shows or hides the HUD.
-
 ## HUD
 
-The HUD is drawn over the window, not into the emulated picture, so captures stay clean. It shows:
+The window is 872x844. The picture sits in the opening of a pixel-art CRT frame, one window pixel for each picture pixel. The frame is drawn over the window, not into the emulated picture, so captures stay clean. It shows:
 
-- the frames per second
-- the tape state and block number, for example `TAPE PLAYING 3/12` (`FAST` means fast load is on)
-- a level meter for the sound
-- short messages: tape started or finished, a block loaded, the snapshot name
+- the volume, as a meter on the right
+- in the left bay, the frames per second and the tape state and block number, for example `TAPE PLAYING 3/12` (`FAST` means fast load is on)
+- in the right bay, short messages: tape started or finished, a block loaded, the snapshot name
 
-The text uses the character set of the loaded ROM.
+The row of keys at the bottom is decoration for now.
+
+The frame is drawn in code (`src/frame_art.rs`). The text is Pixeloid Sans, turned into bitmaps ahead of time by `tools/gen_pixel_font.py` (see `src/pixel_font_data_*.rs`). The 18 px text is the default, and each bay shows two lines. Build with `--features font12` or `--features font9` for smaller text. The font is drawn on a 9 px grid, so 9 px and 18 px have even strokes and 12 px does not.
 
 ## License
 
-MIT
+MIT. The HUD font, Pixeloid Sans, is by GGBotNet and uses the SIL Open Font License 1.1. See `font/LICENSE-Pixeloid.txt`.

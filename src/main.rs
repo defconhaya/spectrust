@@ -9,9 +9,11 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 use spectrust::{snapshot, tape, Bus};
 #[cfg(feature = "video")]
-use spectrust::hud::{self, Hud, Overlay, TapeStatus};
+use spectrust::hud::{self, Hud, TapeStatus, WINDOW_H, WINDOW_W};
 #[cfg(feature = "video")]
-use sdl3::render::BlendMode;
+use sdl3::rect::Rect;
+#[cfg(feature = "video")]
+use sdl3::render::{BlendMode, ScaleMode};
 
 #[cfg(feature = "video")]
 use sdl3::event::Event;
@@ -133,7 +135,7 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
     };
     
     let window = match video_subsystem
-        .window("Spectrust", 704, 576)
+        .window("Spectrust", WINDOW_W as u32, WINDOW_H as u32)
         .position_centered()
         .resizable()
         .build()
@@ -148,7 +150,16 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
     
     // Create renderer - window.into_canvas() returns Canvas<Window> directly
     let mut canvas = window.into_canvas();
-    
+    // Draw in window-size coordinates whatever the real window size is. A resized
+    // window scales the frame and the picture together and keeps their shape.
+    if let Err(e) = canvas.set_logical_size(
+        WINDOW_W as u32,
+        WINDOW_H as u32,
+        sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX,
+    ) {
+        eprintln!("Cannot set the logical size: {}", e);
+    }
+
     // Get event pump for polling events
     let mut event_pump = match sdl_context.event_pump() {
         Ok(p) => p,
@@ -163,7 +174,9 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
     let mut texture = texture_creator
         .create_texture_streaming(PixelFormat::RGB24, 256 + 96, 192 + 96)
         .unwrap();
-    
+    // Sharp pixels when the window is scaled
+    texture.set_scale_mode(ScaleMode::Nearest);
+
     // Audio: one mono 16-bit stream, fed once per emulated frame
     let audio_stream = open_audio(&sdl_context);
 
@@ -171,13 +184,21 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
     let mut fps = 0u32;
     let mut last_fps_time = Instant::now();
 
-    // HUD: the glyphs come from the loaded ROM. It is drawn into an overlay texture.
-    let mut hud = Hud::new(&bus.memory.rom);
+    // HUD: the CRT frame. The whole overlay is uploaded once. After that only the
+    // parts that changed are uploaded.
+    let mut hud = Hud::new();
     for note in &notes {
         hud.push_toast(note);
     }
-    let mut overlay = Overlay::new(0, 0);
-    let mut hud_texture: Option<sdl3::render::Texture> = None;
+    let mut hud_texture = texture_creator
+        .create_texture_streaming(PixelFormat::RGBA32, WINDOW_W as u32, WINDOW_H as u32)
+        .unwrap();
+    hud_texture.set_blend_mode(BlendMode::Blend);
+    hud_texture.set_scale_mode(ScaleMode::Nearest);
+    {
+        let o = hud.overlay();
+        let _ = hud_texture.update(None, &o.pixels, o.width * 4);
+    }
     
     // Main emulation loop
     loop {
@@ -189,8 +210,6 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
             match event {
                 Event::Quit { .. } => quit = true,
                 Event::KeyDown { keycode: Some(Keycode::Escape), .. } => quit = true,
-                Event::KeyDown { keycode: Some(Keycode::F10), repeat: false, .. } => hud.toggle(),
-                Event::KeyDown { keycode: Some(Keycode::F10), .. } | Event::KeyUp { keycode: Some(Keycode::F10), .. } => {}
                 Event::KeyDown { keycode: Some(keycode), .. } => {
                     bus.key_down(keycode);
                 }
@@ -226,9 +245,9 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
         hud.set_tape(bus.tape.as_ref().map(|t| TapeStatus::of(t, bus.fast_load)));
         hud.set_peak(samples.iter().map(|s| s.unsigned_abs()).max().unwrap_or(0));
 
-        // Render frame, then the HUD on top
+        // Render the picture, then the frame on top
         render_frame(&mut canvas, &mut texture, &bus.video);
-        draw_hud(&mut canvas, &texture_creator, &mut hud_texture, &mut overlay, &hud);
+        draw_hud(&mut canvas, &mut hud_texture, &mut hud);
         canvas.present();
 
         // Frame timing
@@ -328,49 +347,23 @@ fn render_frame(canvas: &mut sdl3::render::WindowCanvas, texture: &mut sdl3::ren
         }
     }).unwrap();
     
+    // The picture goes into the opening of the frame, one window pixel per picture pixel
+    let screen = hud::screen_region();
+    let opening = Rect::new(screen.x as i32, screen.y as i32, screen.w as u32, screen.h as u32);
     canvas.clear();
-    canvas.copy(texture, None, None).unwrap();
+    canvas.copy(texture, None, Some(opening.into())).unwrap();
 }
 
-/// Draw the HUD over the picture at the native size of the window.
-/// The overlay texture is made again when the window size changes.
+/// Draw the frame over the picture. Only the parts of the HUD that changed since
+/// the last frame are uploaded to the texture.
 #[cfg(feature = "video")]
-fn draw_hud<'a>(
-    canvas: &mut sdl3::render::WindowCanvas,
-    creator: &'a sdl3::render::TextureCreator<sdl3::video::WindowContext>,
-    texture: &mut Option<sdl3::render::Texture<'a>>,
-    overlay: &mut Overlay,
-    hud: &Hud,
-) {
-    if !hud.is_active() {
-        return;
+fn draw_hud(canvas: &mut sdl3::render::WindowCanvas, texture: &mut sdl3::render::Texture, hud: &mut Hud) {
+    for region in hud.update() {
+        let bytes = hud.overlay().region_bytes(region);
+        let rect = Rect::new(region.x as i32, region.y as i32, region.w as u32, region.h as u32);
+        let _ = texture.update(rect, &bytes, region.w * 4);
     }
-    let Ok((w, h)) = canvas.output_size() else { return };
-    let (w, h) = (w as usize, h as usize);
-    if w == 0 || h == 0 {
-        return;
-    }
-    if overlay.width != w || overlay.height != h {
-        *overlay = Overlay::new(w, h);
-        *texture = None;
-    }
-    if texture.is_none() {
-        let Ok(mut t) = creator.create_texture_streaming(PixelFormat::RGBA32, w as u32, h as u32) else { return };
-        t.set_blend_mode(BlendMode::Blend);
-        *texture = Some(t);
-    }
-    let Some(tex) = texture.as_mut() else { return };
-
-    hud.render(overlay);
-    let row = w * 4;
-    let uploaded = tex.with_lock(None, |buffer: &mut [u8], pitch: usize| {
-        for y in 0..h {
-            buffer[y * pitch..y * pitch + row].copy_from_slice(&overlay.pixels[y * row..(y + 1) * row]);
-        }
-    });
-    if uploaded.is_ok() {
-        let _ = canvas.copy(tex, None, None);
-    }
+    let _ = canvas.copy(texture, None, None);
 }
 
 fn run_capture(mut bus: Bus, output_dir: &str, frames: u32) {
