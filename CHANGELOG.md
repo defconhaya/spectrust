@@ -1,13 +1,14 @@
 # Changelog
 
-## Unreleased — 17 December 2026
+## Unreleased—18 December 2026
 
 ### New features
 
-- **On-screen HUD**: A heads-up display now shows the frame rate, tape state, sound level and status messages while you play. It draws with the glyphs from the loaded ROM, so it looks at home on the Spectrum screen. Press F10 to show or hide it. Screen captures stay clean, without the HUD.
-- **Tape events**: The HUD reports tape activity, including fast loads, so you can see what the tape is doing.
+- **CRT frame**: The picture now sits in a pixel-art frame, like a small portable CRT television. The window is larger (872x844), and the picture keeps its full size. A meter on the right shows the sound level. The left bay shows the frame rate and the tape state. The right bay shows messages, such as tape events, loaded blocks and the snapshot name. The row of keys at the bottom does nothing yet. Screen captures stay clean, without the frame.
+- **Tape events**: The right bay reports tape activity, including fast loads, so you can see what the tape is doing.
+- **Pixel font**: The HUD text uses the Pixeloid Sans font at 18 px. Build with `--features font12` or `--features font9` for smaller text.
 
-## 0.1.0 — 16 December 2026
+## 0.1.0—16 December 2026
 
 First release of Spectrust, a ZX Spectrum 48K emulator written in Rust. It uses SDL3 for video, sound and keyboard input.
 
