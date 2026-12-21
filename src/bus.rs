@@ -77,6 +77,10 @@ pub struct Bus {
     typing: VecDeque<(u64, usize, u8, bool)>,
     /// Events not yet taken by the front end
     events: VecDeque<BusEvent>,
+    /// Addresses where a run stops (set by the MCP server)
+    pub breakpoints: Vec<u16>,
+    /// The breakpoint that stopped the last run, until it is taken
+    pub break_hit: Option<u16>,
 }
 
 impl Bus {
@@ -94,6 +98,8 @@ impl Bus {
             frame_no: 0,
             typing: VecDeque::new(),
             events: VecDeque::new(),
+            breakpoints: Vec::new(),
+            break_hit: None,
         }
     }
 
@@ -136,6 +142,68 @@ impl Bus {
         let mut events: Vec<_> = self.typing.drain(..).collect();
         events.sort_by_key(|e| e.0);
         self.typing.extend(events);
+    }
+
+    /// Frame where the next queued key press can start
+    fn typing_cursor(&self) -> u64 {
+        self.typing.back().map_or(0, |e| e.0 + 1).max(self.frame_no + 1)
+    }
+
+    /// Queue one key press: all `keys` go down together at frame `at` and come up
+    /// `hold` frames later. Returns the frame of the release.
+    fn queue_press(&mut self, at: u64, keys: &[(usize, u8)], hold: u64) -> u64 {
+        let up = at + hold.max(1);
+        for &(row, bit) in keys {
+            self.typing.push_back((at, row, bit, true));
+        }
+        for &(row, bit) in keys {
+            self.typing.push_back((up, row, bit, false));
+        }
+        up
+    }
+
+    /// Press `keys` together for `hold` frames, after the keys already queued.
+    /// Key names are the ones `key_by_name` knows.
+    pub fn press_keys(&mut self, names: &[&str], hold: u64) -> Result<(), String> {
+        let keys = names
+            .iter()
+            .map(|n| key_by_name(n).ok_or_else(|| format!("unknown key {:?}", n)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let at = self.typing_cursor();
+        self.queue_press(at, &keys, hold);
+        Ok(())
+    }
+
+    /// Type text as key presses (not as ASCII: on the Spectrum the key P in keyword
+    /// mode gives PRINT). Letters, digits, space, newline (ENTER) and the symbols
+    /// that need SYMBOL SHIFT are supported. Returns the number of characters
+    /// queued, or an error that names the first unsupported one.
+    pub fn type_text(&mut self, text: &str) -> Result<usize, String> {
+        let mut presses: Vec<Vec<(usize, u8)>> = Vec::new();
+        for c in text.chars() {
+            let key = |name: &str| key_by_name(name).expect("key table");
+            let keys = match c {
+                'a'..='z' | '0'..='9' | ' ' | '\n' => vec![key(&c.to_string())],
+                'A'..='Z' => vec![key("CAPS"), key(&c.to_string())],
+                _ => {
+                    let base = match c {
+                        '"' => "P", ';' => "O", ',' => "N", '.' => "M", '=' => "L", '+' => "K",
+                        '-' => "J", '*' => "B", '/' => "V", ':' => "Z", '(' => "8", ')' => "9",
+                        '<' => "R", '>' => "T", '?' => "C", '$' => "4", '#' => "3", '%' => "5",
+                        '&' => "6", '\'' => "7", '_' => "0", '!' => "1", '@' => "2",
+                        _ => return Err(format!("cannot type the character {:?}", c)),
+                    };
+                    vec![key("SYMBOL"), key(base)]
+                }
+            };
+            presses.push(keys);
+        }
+        let mut at = self.typing_cursor();
+        let n = presses.len();
+        for keys in presses {
+            at = self.queue_press(at, &keys, 3) + 3;
+        }
+        Ok(n)
     }
 
     /// Reset the system
@@ -457,6 +525,31 @@ impl Bus {
         regs.pc = SA_LD_RET;
     }
 
+    /// True, and noted in `break_hit`, when the CPU is at a breakpoint
+    fn at_breakpoint(&mut self) -> bool {
+        if self.breakpoints.is_empty() {
+            return false;
+        }
+        let pc = self.cpu.regs.pc;
+        if self.breakpoints.contains(&pc) {
+            self.break_hit = Some(pc);
+            return true;
+        }
+        false
+    }
+
+    /// Run up to `n` instructions. Stops early at a breakpoint.
+    /// Returns the number of instructions run.
+    pub fn run_instructions(&mut self, n: u64) -> u64 {
+        for done in 0..n {
+            self.step();
+            if self.at_breakpoint() {
+                return done + 1;
+            }
+        }
+        n
+    }
+
     /// Run one frame (69888 T-states, 50 Hz PAL) and render its audio and video
     pub fn frame(&mut self) {
         // Key events typed by the program
@@ -474,6 +567,9 @@ impl Bus {
         let t_start = self.cpu.t_states;
         while self.cpu.t_states.wrapping_sub(t_start) < 69888 {
             self.step();
+            if self.at_breakpoint() {
+                break;
+            }
         }
         self.cpu.clear_interrupt();
         self.audio.end_frame(t_start, self.cpu.t_states);
@@ -483,11 +579,72 @@ impl Bus {
     }
 }
 
+
+/// Spectrum keyboard matrix position (row, bit) of a key name: a letter, a digit,
+/// `ENTER` (or `\n`), `SPACE` (or ` `), `CAPS` or `SYMBOL`. Names are not case sensitive.
+pub fn key_by_name(name: &str) -> Option<(usize, u8)> {
+    const ROWS: [&str; 8] = ["#ZXCV", "ASDFG", "QWERT", "12345", "09876", "POIUY", "#LKJH", "##MNB"];
+    let upper = name.to_ascii_uppercase();
+    match upper.as_str() {
+        "CAPS" | "CAPSSHIFT" | "SHIFT" => return Some((0, 0)),
+        "SYMBOL" | "SYMBOLSHIFT" | "SYM" => return Some((7, 1)),
+        "ENTER" | "RETURN" | "\n" => return Some((6, 0)),
+        "SPACE" | " " => return Some((7, 0)),
+        _ => {}
+    }
+    let mut chars = upper.chars();
+    let c = chars.next()?;
+    if chars.next().is_some() {
+        return None;
+    }
+    ROWS.iter().enumerate().find_map(|(row, keys)| {
+        keys.chars().position(|k| k == c && k != '#').map(|bit| (row, bit as u8))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::emulator::SAMPLES_PER_FRAME;
 
+
+    #[test]
+    fn key_names() {
+        assert_eq!(key_by_name("j"), Some((6, 3)));
+        assert_eq!(key_by_name("P"), Some((5, 0)));
+        assert_eq!(key_by_name("enter"), Some((6, 0)));
+        assert_eq!(key_by_name("symbol"), Some((7, 1)));
+        assert_eq!(key_by_name("0"), Some((4, 0)));
+        assert_eq!(key_by_name("#"), None);
+        assert_eq!(key_by_name("ab"), None);
+    }
+
+    #[test]
+    fn type_text_queues_presses_and_rejects_bad_characters() {
+        let mut bus = Bus::new();
+        assert_eq!(bus.type_text("A\n"), Ok(2));
+        // CAPS + A down together, then up, then ENTER down and up
+        assert_eq!(bus.typing.len(), 6);
+        assert!(bus.type_text("é").is_err());
+        assert!(bus.press_keys(&["nope"], 2).is_err());
+        // Keys go down during the frames that follow
+        for _ in 0..3 {
+            bus.frame();
+        }
+        assert_eq!(bus.keyboard[0] & 1, 1);
+        assert_eq!(bus.keyboard[1] & 1, 1);
+    }
+
+    #[test]
+    fn breakpoint_stops_the_run() {
+        let mut bus = Bus::new();
+        // ROM is zeros (NOP): PC walks 0, 1, 2, ...
+        bus.breakpoints.push(5);
+        let done = bus.run_instructions(100);
+        assert_eq!(done, 5);
+        assert_eq!(bus.break_hit, Some(5));
+        assert_eq!(bus.cpu.regs.pc, 5);
+    }
     #[test]
     fn ay_ports_select_write_and_read_back() {
         let mut bus = Bus::new();

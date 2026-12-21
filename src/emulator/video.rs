@@ -222,6 +222,33 @@ impl Video {
     pub fn pixels(&self) -> &[u8] {
         &self.framebuffer.pixels
     }
+
+    /// Width and height of the picture with its border, in pixels
+    pub const FULL_W: usize = SCREEN_WIDTH + 2 * BORDER_SIZE;
+    pub const FULL_H: usize = SCREEN_HEIGHT + 2 * BORDER_SIZE;
+
+    /// Draw the picture and its border as RGB24 into `out`, `pitch` bytes per row.
+    /// The border colour is per row, so tape loading stripes show.
+    pub fn compose_rgb(&self, out: &mut [u8], pitch: usize) {
+        let fb = &self.framebuffer;
+        for y in 0..Self::FULL_H {
+            let bc = fb.colors[(self.border_rows[y] & 7) as usize];
+            let border = [(bc >> 16) as u8, (bc >> 8) as u8, bc as u8];
+            let row = &mut out[y * pitch..y * pitch + Self::FULL_W * 3];
+            let inside_y = (BORDER_SIZE..BORDER_SIZE + SCREEN_HEIGHT).contains(&y);
+            for (x, px) in row.chunks_exact_mut(3).enumerate() {
+                if inside_y && (BORDER_SIZE..BORDER_SIZE + SCREEN_WIDTH).contains(&x) {
+                    let i = ((y - BORDER_SIZE) * SCREEN_WIDTH + (x - BORDER_SIZE)) * 3;
+                    match fb.pixels.get(i..i + 3) {
+                        Some(p) => px.copy_from_slice(p),
+                        None => px.fill(0),
+                    }
+                } else {
+                    px.copy_from_slice(&border);
+                }
+            }
+        }
+    }
 }
 #[cfg(test)]
 mod tests {

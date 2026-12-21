@@ -24,6 +24,7 @@ cargo build --release --no-default-features   # no window, no SDL3
 cargo test --no-default-features
 cargo build --release --features font12       # 12 px text in the HUD (default is 18 px)
 cargo build --release --features font9        # 9 px text in the HUD
+cargo build --release --features mcp          # add the MCP server (see below)
 ```
 
 ## ROM
@@ -51,6 +52,7 @@ spectrust --no-fast-load game.tap
 | `--no-fast-load` | Play tape blocks in real time. The border shows the loading stripes. |
 | `--no-autoload` | Do not type `LOAD ""` when a tape is given. |
 | `--mute-tape` | Do not play the tape signal through the speaker. |
+| `--mcp-port N` | Start the MCP server on 127.0.0.1:N (needs `--features mcp`). |
 | `--capture [dir]` | Save frames as PPM files and exit. |
 | `--capture-frames N` | Number of frames to save (default 10). |
 | `--help` | Show the options. |
@@ -108,6 +110,30 @@ A poke into ROM (below `$4000`) is refused. A frozen address is written again at
 ### Poke file
 
 The poke list is saved next to the game file, with the extension `.pokes`. For example, `dizzy5.z80` uses `dizzy5.pokes`. The file is loaded when the game starts, with its freeze flags. If there is no game file, the monitor asks for a name in the file field. Each line has the format `address value F|- note`, where `F` means frozen and `-` means not frozen.
+
+## MCP server
+
+An MCP client, such as Claude Code, can inspect and drive the running emulator. The server is off by default. Build with the `mcp` feature, then give a port:
+
+```
+cargo build --release --features mcp
+spectrust --mcp-port 8765 game.z80
+claude mcp add --transport http spectrust http://127.0.0.1:8765/mcp
+```
+
+The server listens on 127.0.0.1 only. It refuses requests with a `Origin` or `Host` header that is not local, so a web page cannot use it. There is no password: any program on your computer can use the server, and `load_file` and `save_snapshot` read and write files, so run it only when you need it.
+
+| Tools | What they do |
+|-------|--------------|
+| `read_memory`, `write_memory`, `disassemble` | Read a hex dump, write RAM (not ROM), disassemble from an address |
+| `get_registers`, `set_registers` | Show or change the Z80 registers |
+| `get_state`, `pause`, `resume`, `step`, `run_frames`, `reset` | Control the run. `step` and `run_frames` work while paused |
+| `set_breakpoint`, `clear_breakpoint`, `list_breakpoints` | Stop when the PC reaches an address. The emulator pauses by itself |
+| `press_keys`, `type_text` | Use the keyboard. `type_text` types keys, not ASCII: in keyword mode the key `P` gives `PRINT` |
+| `load_file`, `save_snapshot` | Load a `.sna`, `.z80`, `.tap` or `.tzx` file. Save a 48K `.sna` file |
+| `screenshot`, `screen_text` | The screen as a PNG, or as 24 lines of text (matched with the ROM font) |
+
+The window shows `Paused` or `Running` in the right bay when a tool pauses or resumes the machine.
 
 ## License
 
