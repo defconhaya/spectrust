@@ -28,8 +28,8 @@ pub const SCREEN_PX: (usize, usize, usize, usize) = (
     (SCREEN.3 - SCREEN.1) as usize * GRID,
 );
 
-const TRAY_Y0: i32 = 156;
-const TRAY_Y1: i32 = 207;
+pub(crate) const TRAY_Y0: i32 = 156;
+pub(crate) const TRAY_Y1: i32 = 207;
 /// The two bays for text: x0, y0, x1, y1 (end exclusive), border included
 pub const LEFT_BAY: (i32, i32, i32, i32) = (10, 160, 122, 174);
 pub const RIGHT_BAY: (i32, i32, i32, i32) = (128, 160, 208, 174);
@@ -38,40 +38,91 @@ pub const RIGHT_BAY: (i32, i32, i32, i32) = (128, 160, 208, 174);
 pub const METER_X0: i32 = 194;
 pub const METER_X1: i32 = 198;
 pub const METER_CELLS: usize = 45;
-const METER_PITCH: i32 = 3;
-const METER_FIRST_TOP: i32 = 145;
+pub(crate) const METER_PITCH: i32 = 3;
+pub(crate) const METER_FIRST_TOP: i32 = 145;
 
 /// Top row of meter cell `i`, counted from the bottom (the cell is 2 rows high)
 pub fn meter_cell_top(i: usize) -> i32 {
     METER_FIRST_TOP - i as i32 * METER_PITCH
 }
 
-type Rgba = [u8; 4];
+pub(crate) type Rgba = [u8; 4];
 
-const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
+pub(crate) const fn rgb(r: u8, g: u8, b: u8) -> Rgba {
     [r, g, b, 255]
 }
 
-const BASE: Rgba = rgb(14, 15, 17);
-const BEZEL: Rgba = rgb(28, 30, 33);
-const BEZEL_HI: Rgba = rgb(52, 55, 60);
-const BEZEL_LO: Rgba = rgb(8, 9, 10);
+pub(crate) const BASE: Rgba = rgb(14, 15, 17);
+pub(crate) const BEZEL: Rgba = rgb(28, 30, 33);
+pub(crate) const BEZEL_HI: Rgba = rgb(52, 55, 60);
+pub(crate) const BEZEL_LO: Rgba = rgb(8, 9, 10);
 pub const RECESS: Rgba = rgb(6, 7, 8);
-const GREEN_DIM: Rgba = rgb(26, 70, 44);
-const AMBER_DIM: Rgba = rgb(84, 58, 20);
-const RED_DIM: Rgba = rgb(64, 26, 26);
+pub(crate) const GREEN_DIM: Rgba = rgb(26, 70, 44);
+pub(crate) const AMBER_DIM: Rgba = rgb(84, 58, 20);
+pub(crate) const RED_DIM: Rgba = rgb(64, 26, 26);
 pub const GREEN: Rgba = rgb(70, 200, 110);
 pub const AMBER: Rgba = rgb(224, 160, 48);
 pub const RED: Rgba = rgb(160, 56, 52);
-const TICK_MAJOR: Rgba = rgb(70, 74, 80);
-const TICK_MINOR: Rgba = rgb(48, 51, 56);
+pub(crate) const TICK_MAJOR: Rgba = rgb(70, 74, 80);
+pub(crate) const TICK_MINOR: Rgba = rgb(48, 51, 56);
 
 /// Key colours: top face, side wall, highlight
-type Palette = (Rgba, Rgba, Rgba);
-const KEY_GREY: Palette = (rgb(70, 74, 80), rgb(36, 38, 42), rgb(110, 116, 124));
-const KEY_GREEN: Palette = (rgb(52, 146, 86), rgb(24, 70, 42), rgb(110, 200, 140));
-const KEY_AMBER: Palette = (rgb(200, 140, 44), rgb(92, 62, 18), rgb(240, 192, 100));
-const KEY_RED: Palette = (rgb(158, 58, 52), rgb(72, 26, 24), rgb(206, 110, 100));
+pub(crate) type Palette = (Rgba, Rgba, Rgba);
+pub(crate) const KEY_GREY: Palette = (rgb(70, 74, 80), rgb(36, 38, 42), rgb(110, 116, 124));
+pub(crate) const KEY_GREEN: Palette = (rgb(52, 146, 86), rgb(24, 70, 42), rgb(110, 200, 140));
+pub(crate) const KEY_AMBER: Palette = (rgb(200, 140, 44), rgb(92, 62, 18), rgb(240, 192, 100));
+pub(crate) const KEY_RED: Palette = (rgb(158, 58, 52), rgb(72, 26, 24), rgb(206, 110, 100));
+
+// The keys look disabled, except the left one. It is light blue, and lit and
+// pressed while a memory address is frozen.
+pub(crate) const KEY_OFF: Palette = (rgb(46, 49, 54), rgb(24, 26, 29), rgb(62, 66, 72));
+pub(crate) const KEY_BLUE: Palette = (rgb(80, 150, 210), rgb(36, 70, 104), rgb(150, 200, 240));
+pub(crate) const KEY_BLUE_LIT: Palette = (rgb(140, 205, 255), rgb(60, 110, 160), rgb(215, 240, 255));
+pub(crate) const KEY_HALO: Rgba = rgb(40, 90, 140);
+pub const KEY_COUNT: usize = 8;
+/// Grid pixels of the left key's area, with room for the halo: x0, y0, x1, y1
+pub(crate) const FREEZE_KEY_AREA: (i32, i32, i32, i32) = (8, 177, 34, 207);
+
+/// Draw key `i` of the row at the bottom. Only key 0 can be lit.
+fn draw_key(g: &mut Grid, i: usize, lit: bool) {
+    let t0 = TRAY_Y0 + 1;
+    let t1 = TRAY_Y1 - 1;
+    let x0 = 10 + i as i32 * 25;
+    let (x1, y0, y1) = (x0 + 21, t0 + 22, t1 - 5);
+    if i == 0 {
+        if lit {
+            g.rrect(x0 - 2, y0 - 1, x1 + 3, y1 + 3, 3, KEY_HALO);
+        }
+        g.keycap(x0, y0, x1, y1, if lit { KEY_BLUE_LIT } else { KEY_BLUE }, 3, lit);
+    } else {
+        g.keycap(x0, y0, x1, y1, KEY_OFF, 3, false);
+    }
+}
+
+/// Draw the left key again, lit and pressed or not. Returns the window pixels
+/// it changed: x, y, width, height.
+pub fn draw_freeze_key(overlay: &mut Overlay, lit: bool) -> (usize, usize, usize, usize) {
+    let mut g = Grid::new(GRID_W, GRID_H);
+    let (ax0, ay0, ax1, ay1) = FREEZE_KEY_AREA;
+    for y in ay0..ay1 {
+        for x in ax0..ax1 {
+            g.set(x, y, BASE);
+        }
+    }
+    draw_key(&mut g, 0, lit);
+    for y in ay0..ay1 {
+        for x in ax0..ax1 {
+            let c = g.px[y as usize * GRID_W + x as usize];
+            overlay.fill_rect(x as usize * GRID, y as usize * GRID, GRID, GRID, c);
+        }
+    }
+    (
+        ax0 as usize * GRID,
+        ay0 as usize * GRID,
+        (ax1 - ax0) as usize * GRID,
+        (ay1 - ay0) as usize * GRID,
+    )
+}
 
 /// Colour of a lit meter cell: green low, amber in the middle, red at the top
 pub fn meter_lit_color(i: usize) -> Rgba {
@@ -91,25 +142,25 @@ pub fn meter_dim_color(i: usize) -> Rgba {
     }
 }
 
-struct Grid {
-    w: i32,
-    h: i32,
-    px: Vec<Rgba>,
+pub(crate) struct Grid {
+    pub(crate) w: i32,
+    pub(crate) h: i32,
+    pub(crate) px: Vec<Rgba>,
 }
 
 impl Grid {
-    fn new(w: usize, h: usize) -> Grid {
+    pub(crate) fn new(w: usize, h: usize) -> Grid {
         Grid { w: w as i32, h: h as i32, px: vec![[0, 0, 0, 0]; w * h] }
     }
 
-    fn set(&mut self, x: i32, y: i32, c: Rgba) {
+    pub(crate) fn set(&mut self, x: i32, y: i32, c: Rgba) {
         if x >= 0 && y >= 0 && x < self.w && y < self.h {
             self.px[(y * self.w + x) as usize] = c;
         }
     }
 
     /// Rounded rectangle with staircase corners. The end (x1, y1) is exclusive.
-    fn rrect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, r: i32, c: Rgba) {
+    pub(crate) fn rrect(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, r: i32, c: Rgba) {
         for y in y0..y1 {
             for x in x0..x1 {
                 if in_rrect(x, y, x0, y0, x1, y1, r) {
@@ -120,7 +171,7 @@ impl Grid {
     }
 
     /// A sunken box: shadow on top and left, light on bottom and right
-    fn recess(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, r: i32) {
+    pub(crate) fn recess(&mut self, x0: i32, y0: i32, x1: i32, y1: i32, r: i32) {
         self.rrect(x0, y0, x1, y1, r, BEZEL_HI);
         self.rrect(x0, y0, x1 - 1, y1 - 1, r, BEZEL_LO);
         self.rrect(x0 + 1, y0 + 1, x1 - 1, y1 - 1, (r - 1).max(0), RECESS);
@@ -128,7 +179,7 @@ impl Grid {
 
     /// A raised key with a lit top, a side wall and a drop shadow. A pressed key
     /// is lower and has no wall.
-    fn keycap(&mut self, x0: i32, mut y0: i32, x1: i32, y1: i32, pal: Palette, mut depth: i32, pressed: bool) {
+    pub(crate) fn keycap(&mut self, x0: i32, mut y0: i32, x1: i32, y1: i32, pal: Palette, mut depth: i32, pressed: bool) {
         let (top, side, hi) = pal;
         if pressed {
             depth = 0;
@@ -150,9 +201,10 @@ impl Grid {
     }
 }
 
-fn in_rrect(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> bool {
-    let cx = x.clamp(x0 + r, x1 - 1 - r);
-    let cy = y.clamp(y0 + r, y1 - 1 - r);
+pub(crate) fn in_rrect(x: i32, y: i32, x0: i32, y0: i32, x1: i32, y1: i32, r: i32) -> bool {
+    // Not `clamp`: a box that is only twice the radius wide has min above max
+    let cx = x.max(x0 + r).min(x1 - 1 - r);
+    let cy = y.max(y0 + r).min(y1 - 1 - r);
     (x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r + 1
 }
 
@@ -199,14 +251,10 @@ pub fn draw_frame(overlay: &mut Overlay) {
     g.rrect(4, TRAY_Y0 - 1, w - 4, TRAY_Y1 + 1, 4, BEZEL_LO);
     g.rrect(4, TRAY_Y0 - 1, w - 5, TRAY_Y1, 4, BEZEL_HI);
     g.rrect(5, TRAY_Y0, w - 5, TRAY_Y1, 3, BASE);
-    let t0 = TRAY_Y0 + 1;
-    let t1 = TRAY_Y1 - 1;
     g.recess(LEFT_BAY.0, LEFT_BAY.1, LEFT_BAY.2, LEFT_BAY.3, 2);
     g.recess(RIGHT_BAY.0, RIGHT_BAY.1, RIGHT_BAY.2, RIGHT_BAY.3, 2);
-    let keys = [KEY_GREEN, KEY_GREEN, KEY_AMBER, KEY_AMBER, KEY_RED, KEY_RED, KEY_GREY, KEY_GREY];
-    for (i, pal) in keys.iter().enumerate() {
-        let x0 = 10 + i as i32 * 25;
-        g.keycap(x0, t0 + 22, x0 + 21, t1 - 5, *pal, 3, i == 4);
+    for i in 0..KEY_COUNT {
+        draw_key(&mut g, i, false);
     }
 
     draw_scale(&mut g, sy0, sy1);

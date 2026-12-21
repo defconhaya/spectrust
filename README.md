@@ -10,6 +10,7 @@ A ZX Spectrum 48K emulator written in Rust. It uses SDL3 for video, sound and ke
 - Snapshots: SNA (48K) and Z80 (versions 1, 2 and 3, 48K)
 - Tapes: TAP and TZX, played in real time or loaded at once, with the loading sound
 - A pixel-art CRT frame around the picture, with a volume meter, FPS, tape state and messages
+- A memory monitor in a second window (F9): find memory cells that change, then poke or freeze them
 
 Not done yet: 128K mode, memory contention, 128K snapshots.
 
@@ -68,9 +69,45 @@ The window is 872x844. The picture sits in the opening of a pixel-art CRT frame,
 - in the left bay, the frames per second and the tape state and block number, for example `TAPE PLAYING 3/12` (`FAST` means fast load is on)
 - in the right bay, short messages: tape started or finished, a block loaded, the snapshot name
 
-The row of keys at the bottom is decoration for now.
+The row of keys at the bottom is decoration for now. The left key is the exception: it is light blue, and it lights up and stays pressed while the memory monitor freezes any address.
 
 The frame is drawn in code (`src/frame_art.rs`). The text is Pixeloid Sans, turned into bitmaps ahead of time by `tools/gen_pixel_font.py` (see `src/pixel_font_data_*.rs`). The 18 px text is the default, and each bay shows two lines. Build with `--features font12` or `--features font9` for smaller text. The font is drawn on a 9 px grid, so 9 px and 18 px have even strokes and 12 px does not.
+
+## Memory monitor
+
+Press F9 to open or close the memory monitor. It is a second window, 480x844, on the right of the main window. It moves with the main window. The game keeps running. Keys go to the window that has the focus, so typing in the monitor does not press Spectrum keys. Use the mouse and the buttons.
+
+Use it to find the cell that holds the lives or the energy of a game, then poke or freeze it.
+
+### Search
+
+Type numbers in decimal. Start a number with `$` for hex. The search covers RAM without the screen, `$5B00` to `$FFFF`. Each step compares the memory with the values from the previous step. Pick a size:
+
+- 8-bit
+- 16-bit, low byte first
+- BCD, packed (two digits in one byte)
+- BCD DIG, one digit in each byte
+
+Pick a search type. The button row under the search changes with the type:
+
+| Type | Buttons |
+|------|---------|
+| Exact value | none (type the value, then press SEARCH or Enter) |
+| Unknown start | CHANGED, SAME, UP, DOWN |
+| Changed by N | UP OR DOWN BY N |
+| Compare | GREATER, LESS, NOT EQ, EQUAL |
+
+A typical search: lose a life in the game, then use CHANGED or DOWN. Keep the game still, then use SAME. Repeat until a few cells stay in the list.
+
+### Results and pokes
+
+Each result row shows the decimal address, the hex address, the live value and the previous value. Use the mouse wheel or the scrollbar to move in the list. Select several rows with the check boxes. Each row can add the address to the poke list, poke it once, or freeze it. A row uses the value in the poke field. If the field is empty, it uses the current value. The hex dump follows the selected row. The Z80 registers are shown below it.
+
+A poke into ROM (below `$4000`) is refused. A frozen address is written again at the end of each 50 Hz frame, also when the monitor window is closed. 16-bit and BCD values add one poke list entry for each byte.
+
+### Poke file
+
+The poke list is saved next to the game file, with the extension `.pokes`. For example, `dizzy5.z80` uses `dizzy5.pokes`. The file is loaded when the game starts, with its freeze flags. If there is no game file, the monitor asks for a name in the file field. Each line has the format `address value F|- note`, where `F` means frozen and `-` means not frozen.
 
 ## License
 

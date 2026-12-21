@@ -5,6 +5,7 @@
 ### New features
 
 - **CRT frame**: The picture now sits in a pixel-art frame, like a small portable CRT television. The window is larger (872x844), and the picture keeps its full size. A meter on the right shows the sound level. The left bay shows the frame rate and the tape state. The right bay shows messages, such as tape events, loaded blocks and the snapshot name. The row of keys at the bottom does nothing yet. Screen captures stay clean, without the frame.
+- **Memory monitor**: Press F9 to open a second window next to the main window. Use it to find the memory cell that holds the lives or the energy of a game. You can search for an exact value, for an unknown value that changed, and for a value that went up or down by N. You can also compare with the previous step. The sizes are 8-bit, 16-bit and BCD. Poke a cell once, or freeze it. A frozen cell is written again at the end of each frame. The window also shows the Z80 registers and a hex dump. The poke list is saved next to the game file, in a `.pokes` file. The left key of the frame lights up while any cell is frozen.
 - **Tape events**: The right bay reports tape activity, including fast loads, so you can see what the tape is doing.
 - **Pixel font**: The HUD text uses the Pixeloid Sans font at 18 px. Build with `--features font12` or `--features font9` for smaller text.
 
