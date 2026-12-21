@@ -8,6 +8,7 @@ pub mod snapshot;
 pub mod tape;
 pub mod hud;
 pub mod frame_art;
+pub mod monitor;
 pub mod pixel_font;
 
 pub use emulator::{Cpu, Memory, Video, Audio, Emulator};

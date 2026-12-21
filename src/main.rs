@@ -9,14 +9,20 @@ use std::io::Write;
 use std::time::{Duration, Instant};
 use spectrust::{snapshot, tape, Bus};
 #[cfg(feature = "video")]
-use spectrust::hud::{self, Hud, TapeStatus, WINDOW_H, WINDOW_W};
+use spectrust::hud::{self, Hud, Overlay, TapeStatus, WINDOW_H, WINDOW_W};
+#[cfg(feature = "video")]
+use spectrust::monitor::{Input as MonitorInput, Key as MonitorKey, Monitor, WIN_H as MONITOR_H, WIN_W as MONITOR_W};
 #[cfg(feature = "video")]
 use sdl3::rect::Rect;
 #[cfg(feature = "video")]
 use sdl3::render::{BlendMode, ScaleMode};
 
 #[cfg(feature = "video")]
-use sdl3::event::Event;
+use sdl3::event::{Event, WindowEvent};
+#[cfg(feature = "video")]
+use sdl3::mouse::MouseButton;
+#[cfg(feature = "video")]
+use sdl3::video::WindowPos;
 #[cfg(feature = "video")]
 use sdl3::keyboard::Keycode;
 #[cfg(feature = "video")]
@@ -75,6 +81,7 @@ fn main() {
         i += 1;
     }
     
+
     let bus = new_bus(&files);
 
     if capture {
@@ -89,7 +96,9 @@ fn main() {
         if let Some(path) = files.snapshot {
             notes.push(format!("Snapshot: {}", hud::file_name(path)));
         }
-        run_with_sdl(bus, notes);
+        // The memory monitor keeps its poke file next to the game file
+        let game = files.snapshot.or(files.tape).map(|p| p.to_string());
+        run_with_sdl(bus, notes, game);
     }
     
     #[cfg(not(feature = "video"))]
@@ -115,7 +124,7 @@ fn print_usage() {
 }
 
 #[cfg(feature = "video")]
-fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
+fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
     let sdl_context = match sdl3::init() {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -200,20 +209,74 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
         let _ = hud_texture.update(None, &o.pixels, o.width * 4);
     }
     
+    // Memory monitor: it lives for the whole run, so frozen values stay frozen
+    // when its window is closed. F9 opens and closes the window.
+    let mut monitor = Monitor::new();
+    monitor.set_game_file(game.as_deref());
+    monitor.load_if_exists();
+    let text_input = video_subsystem.text_input();
+    let main_id = canvas.window().id();
+    let mut monitor_window: Option<MonitorWindow> = None;
+
     // Main emulation loop
     loop {
         let frame_start = Instant::now();
-        
-        // Handle events
+
+        // Handle events. The two windows share one event queue, so each event is
+        // sent to the window it belongs to.
         let mut quit = false;
+        let mut toggle_monitor = false;
+        let mut close_monitor = false;
+        let monitor_id = monitor_window.as_ref().map(|m| m.id);
         for event in event_pump.poll_iter() {
+            let for_monitor = |id: u32| Some(id) == monitor_id;
             match event {
                 Event::Quit { .. } => quit = true,
-                Event::KeyDown { keycode: Some(Keycode::Escape), .. } => quit = true,
-                Event::KeyDown { keycode: Some(keycode), .. } => {
+                Event::KeyDown { keycode: Some(Keycode::F9), repeat: false, .. } => toggle_monitor = true,
+                Event::KeyDown { keycode: Some(Keycode::F9), .. } | Event::KeyUp { keycode: Some(Keycode::F9), .. } => {}
+                Event::Window { window_id, win_event: WindowEvent::CloseRequested, .. } => {
+                    if window_id == main_id {
+                        quit = true;
+                    } else if for_monitor(window_id) {
+                        close_monitor = true;
+                    }
+                }
+                // Keys for the monitor window never reach the Spectrum
+                Event::KeyDown { window_id, keycode: Some(keycode), .. } if for_monitor(window_id) => {
+                    let key = match keycode {
+                        Keycode::Backspace => Some(MonitorKey::Backspace),
+                        Keycode::Return | Keycode::KpEnter => Some(MonitorKey::Enter),
+                        Keycode::Escape => Some(MonitorKey::Escape),
+                        _ => None,
+                    };
+                    if let Some(key) = key {
+                        monitor.input(MonitorInput::Key(key), &mut bus.memory);
+                    }
+                }
+                Event::KeyUp { window_id, .. } if for_monitor(window_id) => {}
+                Event::TextInput { window_id, text, .. } if for_monitor(window_id) => {
+                    monitor.input(MonitorInput::Text(text), &mut bus.memory);
+                }
+                Event::MouseButtonDown { window_id, mouse_btn: MouseButton::Left, x, y, .. } if for_monitor(window_id) => {
+                    monitor.input(MonitorInput::Click { x: x as i32, y: y as i32 }, &mut bus.memory);
+                }
+                Event::MouseButtonUp { window_id, mouse_btn: MouseButton::Left, .. } if for_monitor(window_id) => {
+                    monitor.input(MonitorInput::Release, &mut bus.memory);
+                }
+                Event::MouseMotion { window_id, mousestate, x, y, .. } if for_monitor(window_id) => {
+                    if mousestate.left() {
+                        monitor.input(MonitorInput::Drag { x: x as i32, y: y as i32 }, &mut bus.memory);
+                    }
+                }
+                Event::MouseWheel { window_id, mouse_x, mouse_y, y, .. } if for_monitor(window_id) => {
+                    let dy = if y > 0.0 { 1 } else if y < 0.0 { -1 } else { 0 };
+                    monitor.input(MonitorInput::Wheel { x: mouse_x as i32, y: mouse_y as i32, dy }, &mut bus.memory);
+                }
+                Event::KeyDown { window_id, keycode: Some(Keycode::Escape), .. } if window_id == main_id => quit = true,
+                Event::KeyDown { window_id, keycode: Some(keycode), .. } if window_id == main_id => {
                     bus.key_down(keycode);
                 }
-                Event::KeyUp { keycode: Some(keycode), .. } => {
+                Event::KeyUp { window_id, keycode: Some(keycode), .. } if window_id == main_id => {
                     bus.key_up(keycode);
                 }
                 _ => {}
@@ -222,10 +285,18 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
         if quit {
             break;
         }
-        
-        // Run one frame (~69888 T-states)
+        if close_monitor || (toggle_monitor && monitor_window.is_some()) {
+            monitor_window = None;
+        } else if toggle_monitor {
+            monitor_window = MonitorWindow::open(&video_subsystem, canvas.window(), &text_input);
+        }
+
+        // Run one frame (~69888 T-states). Frozen values are written back after it.
         bus.frame();
-        
+        monitor.apply_frozen(&mut bus.memory);
+        monitor.tick();
+        hud.set_frozen(monitor.frozen_count() > 0);
+
         // Send this frame's audio to the output device
         let samples = bus.audio.take_samples();
         if let Some(stream) = &audio_stream {
@@ -250,6 +321,13 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
         draw_hud(&mut canvas, &mut hud_texture, &mut hud);
         canvas.present();
 
+        // The monitor window: stay next to the main window, then draw
+        if let Some(mon) = monitor_window.as_mut() {
+            mon.follow(canvas.window());
+            monitor.draw(&mut mon.overlay, &bus.memory, &bus.cpu.regs);
+            mon.show(&event_pump);
+        }
+
         // Frame timing
         frame_count += 1;
         let elapsed = frame_start.elapsed();
@@ -268,7 +346,67 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>) {
         }
     }
     
-    println!("\nExiting... Total T-states: {}", bus.cpu.t_states);
+    println!("
+Exiting... Total T-states: {}", bus.cpu.t_states);
+}
+
+/// The second window, with the memory monitor. It has no renderer: the pixels of
+/// the overlay are copied to the window surface.
+#[cfg(feature = "video")]
+struct MonitorWindow {
+    window: sdl3::video::Window,
+    id: u32,
+    overlay: Overlay,
+    /// Where the window was put last, to move it only when the main window moves
+    placed_at: (i32, i32),
+}
+
+#[cfg(feature = "video")]
+impl MonitorWindow {
+    /// Gap between the two windows, in pixels
+    const GAP: i32 = 8;
+
+    /// Open the window to the right of the main window
+    fn open(video: &sdl3::VideoSubsystem, main: &sdl3::video::Window, text_input: &sdl3::keyboard::TextInputUtil) -> Option<MonitorWindow> {
+        let at = Self::place_next_to(main);
+        let window = match video.window("Spectrust memory monitor", MONITOR_W as u32, MONITOR_H as u32).position(at.0, at.1).build() {
+            Ok(w) => w,
+            Err(e) => {
+                eprintln!("Cannot open the monitor window: {}", e);
+                return None;
+            }
+        };
+        // Typed text goes to this window as TextInput events
+        text_input.start(&window);
+        Some(MonitorWindow { id: window.id(), window, overlay: Overlay::new(MONITOR_W, MONITOR_H), placed_at: at })
+    }
+
+    fn place_next_to(main: &sdl3::video::Window) -> (i32, i32) {
+        let (x, y) = main.position();
+        let (w, _) = main.size();
+        (x + w as i32 + Self::GAP, y)
+    }
+
+    /// Move along when the main window moves or changes size
+    fn follow(&mut self, main: &sdl3::video::Window) {
+        let at = Self::place_next_to(main);
+        if at != self.placed_at {
+            self.window.set_position(WindowPos::Positioned(at.0), WindowPos::Positioned(at.1));
+            self.placed_at = at;
+        }
+    }
+
+    /// Copy the overlay to the window
+    fn show(&mut self, pump: &sdl3::EventPump) {
+        let Ok(mut surface) = self.window.surface(pump) else { return };
+        let (w, h) = (self.overlay.width as u32, self.overlay.height as u32);
+        if let Ok(mut source) = sdl3::surface::Surface::from_data(&mut self.overlay.pixels, w, h, w * 4, PixelFormat::RGBA32) {
+            // Copy the pixels as they are, so the rounded corners are not blended
+            let _ = source.set_blend_mode(sdl3::render::BlendMode::None);
+            let _ = source.blit(None, &mut surface, None);
+        }
+        let _ = surface.update_window();
+    }
 }
 
 #[cfg(feature = "video")]

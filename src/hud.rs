@@ -207,6 +207,8 @@ impl TapeStatus {
 /// What each changing part showed the last time it was drawn
 #[derive(Default)]
 struct Drawn {
+    /// The frame starts with the left key not lit
+    frozen: bool,
     cells: Option<usize>,
     left: Option<Vec<String>>,
     right: Option<Vec<(String, u8)>>,
@@ -218,6 +220,8 @@ pub struct Hud {
     drawn: Drawn,
     fps: u32,
     tape: Option<TapeStatus>,
+    /// True while the memory monitor holds an address frozen
+    frozen: bool,
     /// Audio peak level, 0.0 to 1.0, with a slow fall
     level: f32,
     toasts: VecDeque<Toast>,
@@ -233,9 +237,16 @@ impl Hud {
             drawn: Drawn::default(),
             fps: 0,
             tape: None,
+            frozen: false,
             level: 0.0,
             toasts: VecDeque::new(),
         }
+    }
+
+    /// Tell the HUD whether any memory address is frozen. The left key of the
+    /// frame is then lit and pressed.
+    pub fn set_frozen(&mut self, frozen: bool) {
+        self.frozen = frozen;
     }
 
     /// The pixels to show. Upload all of them once, then the regions from `update`.
@@ -318,6 +329,12 @@ impl Hud {
     /// so the caller can upload just those. The first call returns all three.
     pub fn update(&mut self) -> Vec<Region> {
         let mut dirty = Vec::new();
+
+        if self.drawn.frozen != self.frozen {
+            let (x, y, w, h) = frame_art::draw_freeze_key(&mut self.overlay, self.frozen);
+            self.drawn.frozen = self.frozen;
+            dirty.push(Region { x, y, w, h });
+        }
 
         let cells = self.lit_cells();
         if self.drawn.cells != Some(cells) {
@@ -420,6 +437,33 @@ mod tests {
         let mut hud = Hud::new();
         assert_eq!(hud.update().len(), 3);
         assert!(hud.update().is_empty());
+    }
+
+    #[test]
+    fn the_left_key_is_lit_and_pressed_while_something_is_frozen() {
+        let mut hud = Hud::new();
+        hud.update();
+        // The key is at the left of the bottom row. Sample its top face and the
+        // top face of the second key.
+        let (kx, ky) = (10 * GRID + 20, 181 * GRID + 8);
+        let (ox, oy) = (35 * GRID + 20, 181 * GRID + 8);
+        let idle = hud.overlay().pixel(kx, ky).unwrap();
+        let other = hud.overlay().pixel(ox, oy).unwrap();
+        assert!(idle[2] > idle[0], "the left key is blue: {:?}", idle);
+        assert!(other[2] <= other[0] + 12 && other[0] < 80, "the other keys are grey: {:?}", other);
+
+        hud.set_frozen(true);
+        let dirty = hud.update();
+        assert_eq!(dirty.len(), 1);
+        assert!(dirty[0].x <= kx && kx < dirty[0].x + dirty[0].w);
+        let lit = hud.overlay().pixel(kx, ky + 2 * GRID).unwrap();
+        assert!(lit[2] > idle[2] || lit[1] > idle[1], "lit is brighter: {:?} then {:?}", idle, lit);
+        assert_eq!(hud.overlay().pixel(ox, oy), Some(other), "other keys do not change");
+        assert!(hud.update().is_empty());
+
+        hud.set_frozen(false);
+        assert_eq!(hud.update().len(), 1);
+        assert_eq!(hud.overlay().pixel(kx, ky), Some(idle), "the key is back to idle");
     }
 
     #[test]
