@@ -201,7 +201,8 @@ impl Bus {
         let mut at = self.typing_cursor();
         let n = presses.len();
         for keys in presses {
-            at = self.queue_press(at, &keys, 3) + 3;
+            // The ROM accepts the same key again only after it was up for about 5 frames
+            at = self.queue_press(at, &keys, 4) + 6;
         }
         Ok(n)
     }
@@ -635,6 +636,17 @@ mod tests {
         assert_eq!(bus.keyboard[1] & 1, 1);
     }
 
+
+    #[test]
+    fn type_text_leaves_repeated_keys_up_long_enough_for_the_rom() {
+        let mut bus = Bus::new();
+        bus.type_text("ll").unwrap();
+        let l = key_by_name("l").unwrap();
+        let events: Vec<_> = bus.typing.iter().filter(|e| (e.1, e.2) == l).collect();
+        // down, up, down, up
+        assert_eq!(events.len(), 4);
+        assert!(events[2].0 - events[1].0 >= 6, "key was up for {} frames", events[2].0 - events[1].0);
+    }
     #[test]
     fn breakpoint_stops_the_run() {
         let mut bus = Bus::new();

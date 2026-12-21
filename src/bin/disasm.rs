@@ -25,6 +25,7 @@ fn main() {
     
     let mut disasm = Disassembler::new(data[start..end].to_vec());
     disasm.pc = 0;
+    disasm.base = start;
     
     println!("Disassembly of {} from 0x{:04X} ({} bytes)", filename, start_addr, end - start);
     println!("{:-<80}", "");

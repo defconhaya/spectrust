@@ -80,7 +80,11 @@ impl Server {
                 let args = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 // A poisoned lock means a tool panicked: the machine itself is still usable
                 let mut bus = self.bus.lock().unwrap_or_else(|e| e.into_inner());
-                let result = tools::call(name, &args, &mut bus, &self.control);
+                // A bug in one tool must not stop the server thread
+                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    tools::call(name, &args, &mut bus, &self.control)
+                }))
+                .unwrap_or_else(|_| Err(format!("the tool '{}' failed with an internal error", name)));
                 drop(bus);
                 match result {
                     Ok(content) => ok(id, json!({ "content": content, "isError": false })),

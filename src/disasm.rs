@@ -11,11 +11,20 @@ pub struct Instruction {
 pub struct Disassembler {
     pub data: Vec<u8>,
     pub pc: usize,
+    /// Address of the first byte of `data`, so jump targets are real addresses
+    pub base: usize,
 }
 
 impl Disassembler {
     pub fn new(data: Vec<u8>) -> Self {
-        Self { data, pc: 0 }
+        Self { data, pc: 0, base: 0 }
+    }
+
+    /// The target of a relative jump: read the offset, then add it to the address
+    /// of the next instruction
+    fn rel_target(&mut self) -> String {
+        let offset = self.read_byte().unwrap() as i8 as i32;
+        format!("${:04X}", (self.base as i32 + self.pc as i32 + offset) & 0xFFFF)
     }
     
     fn read_byte(&mut self) -> Option<u8> {
@@ -68,7 +77,7 @@ impl Disassembler {
             0x0E => ("LD".into(), format!("C,${:02X}", self.read_byte().unwrap())),
             0x0F => ("RRCA".into(), "".into()),
             
-            0x10 => ("DJNZ".into(), format!("${:04X}", self.pc as i32 + self.read_byte().unwrap() as i8 as i32)),
+            0x10 => ("DJNZ".into(), self.rel_target()),
             0x11 => ("LD".into(), format!("DE,${:04X}", self.read_word().unwrap())),
             0x12 => ("LD".into(), "(DE),A".into()),
             0x13 => ("INC".into(), "DE".into()),
@@ -76,7 +85,7 @@ impl Disassembler {
             0x15 => ("DEC".into(), "D".into()),
             0x16 => ("LD".into(), format!("D,${:02X}", self.read_byte().unwrap())),
             0x17 => ("RLA".into(), "".into()),
-            0x18 => ("JR".into(), format!("${:04X}", self.pc as i32 + self.read_byte().unwrap() as i8 as i32)),
+            0x18 => ("JR".into(), self.rel_target()),
             0x19 => ("ADD".into(), "HL,DE".into()),
             0x1A => ("LD".into(), "A,(DE)".into()),
             0x1B => ("DEC".into(), "DE".into()),
@@ -85,7 +94,7 @@ impl Disassembler {
             0x1E => ("LD".into(), format!("E,${:02X}", self.read_byte().unwrap())),
             0x1F => ("RRA".into(), "".into()),
             
-            0x20 => ("JR NZ".into(), format!("${:04X}", self.pc as i32 + self.read_byte().unwrap() as i8 as i32)),
+            0x20 => ("JR NZ".into(), self.rel_target()),
             0x21 => ("LD".into(), format!("HL,${:04X}", self.read_word().unwrap())),
             0x22 => ("LD".into(), format!("(${:04X}),HL", self.read_word().unwrap())),
             0x23 => ("INC".into(), "HL".into()),
@@ -93,7 +102,7 @@ impl Disassembler {
             0x25 => ("DEC".into(), "H".into()),
             0x26 => ("LD".into(), format!("H,${:02X}", self.read_byte().unwrap())),
             0x27 => ("DAA".into(), "".into()),
-            0x28 => ("JR Z".into(), format!("${:04X}", self.pc as i32 + self.read_byte().unwrap() as i8 as i32)),
+            0x28 => ("JR Z".into(), self.rel_target()),
             0x29 => ("ADD".into(), "HL,HL".into()),
             0x2A => ("LD".into(), format!("HL,(${:04X})", self.read_word().unwrap())),
             0x2B => ("DEC".into(), "HL".into()),
@@ -102,7 +111,7 @@ impl Disassembler {
             0x2E => ("LD".into(), format!("L,${:02X}", self.read_byte().unwrap())),
             0x2F => ("CPL".into(), "".into()),
             
-            0x30 => ("JR NC".into(), format!("${:04X}", self.pc as i32 + self.read_byte().unwrap() as i8 as i32)),
+            0x30 => ("JR NC".into(), self.rel_target()),
             0x31 => ("LD".into(), format!("SP,${:04X}", self.read_word().unwrap())),
             0x32 => ("LD".into(), format!("(${:04X}),A", self.read_word().unwrap())),
             0x33 => ("INC".into(), "SP".into()),
@@ -110,7 +119,7 @@ impl Disassembler {
             0x35 => ("DEC".into(), "(HL)".into()),
             0x36 => ("LD".into(), format!("(HL),${:02X}", self.read_byte().unwrap())),
             0x37 => ("SCF".into(), "".into()),
-            0x38 => ("JR C".into(), format!("${:04X}", self.pc as i32 + self.read_byte().unwrap() as i8 as i32)),
+            0x38 => ("JR C".into(), self.rel_target()),
             0x39 => ("ADD".into(), "HL,SP".into()),
             0x3A => ("LD".into(), format!("A,(${:04X})", self.read_word().unwrap())),
             0x3B => ("DEC".into(), "SP".into()),
