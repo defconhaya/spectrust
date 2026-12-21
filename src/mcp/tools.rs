@@ -301,11 +301,17 @@ pub fn call(name: &str, args: &Value, bus: &mut Bus, ctl: &Control) -> Result<Co
             let count = count_arg(args, "count", Some(10), MAX_DISASM as u64)? as usize;
             // 4 bytes is the longest instruction. Stop at the end of memory.
             let len = (count * 4).min(0x10000 - addr as usize);
-            let data: Vec<u8> = (0..len).map(|i| bus.memory.read(addr + i as u16)).collect();
+            let mut data: Vec<u8> = (0..len).map(|i| bus.memory.read(addr + i as u16)).collect();
+            // An instruction cut off by the end of memory must not make the decoder fail
+            data.extend([0u8; 3]);
             let mut d = Disassembler::new(data);
+            d.base = addr as usize;
             let mut out = String::new();
             for _ in 0..count {
                 let at = addr as usize + d.pc;
+                if at > 0xFFFF {
+                    break;
+                }
                 let Some(ins) = d.disassemble_one() else { break };
                 let bytes = ins.bytes.iter().map(|b| format!("{:02X}", b)).collect::<Vec<_>>().join(" ");
                 out.push_str(&format!("{:04X}  {:<12} {} {}\n", at, bytes, ins.mnemonic, ins.operands));
@@ -461,6 +467,19 @@ mod tests {
         assert!(out.contains("8002") && out.contains("RET"), "{}", out);
     }
 
+
+    #[test]
+    fn disassemble_shows_real_jump_targets_and_survives_the_end_of_memory() {
+        let (mut bus, ctl) = (Bus::new(), Control::default());
+        run("write_memory", json!({"addr": "0x8000", "bytes": "28 FA 18 02"}), &mut bus, &ctl).unwrap();
+        let out = run("disassemble", json!({"addr": 0x8000, "count": 2}), &mut bus, &ctl).unwrap();
+        assert!(out.contains("JR Z $7FFC"), "{}", out); // 8002 - 6
+        assert!(out.contains("JR $8006"), "{}", out); // 8004 + 2
+        // JR with its offset byte missing, at the last address
+        run("write_memory", json!({"addr": "0xFFFF", "bytes": "18"}), &mut bus, &ctl).unwrap();
+        let out = run("disassemble", json!({"addr": 0xFFFF, "count": 3}), &mut bus, &ctl).unwrap();
+        assert_eq!(out.lines().count(), 1, "{}", out);
+    }
     #[test]
     fn stepping_needs_pause_and_stops_at_a_breakpoint() {
         let (mut bus, ctl) = (Bus::new(), Control::default());
