@@ -72,6 +72,40 @@ impl Snapshot {
     }
 }
 
+/// Write the machine as a 48K SNA file (49179 bytes). SNA has no PC field, so the
+/// PC is pushed on the stack in the saved copy. The running machine is not changed.
+pub fn to_sna(bus: &Bus) -> Result<Vec<u8>, String> {
+    let r = &bus.cpu.regs;
+    let sp = r.sp.wrapping_sub(2);
+    if (sp as usize) < RAM_START {
+        return Err(format!("the stack pointer 0x{:04X} is too low to save the PC on the stack", r.sp));
+    }
+    let mut ram = bus.memory.ram[RAM_START..RAM_START + RAM_48K].to_vec();
+    ram[sp as usize - RAM_START] = r.pc as u8;
+    ram[sp as usize - RAM_START + 1] = (r.pc >> 8) as u8;
+
+    let mut out = Vec::with_capacity(27 + RAM_48K);
+    let w16 = |out: &mut Vec<u8>, v: u16| out.extend_from_slice(&v.to_le_bytes());
+    out.push(r.i);
+    for v in [r.hl_prime, r.de_prime, r.bc_prime, r.af_prime, r.hl, r.de, r.bc, r.iy, r.ix] {
+        w16(&mut out, v);
+    }
+    out.push(if r.iff2 { 0x04 } else { 0 });
+    out.push(r.r);
+    w16(&mut out, r.af);
+    w16(&mut out, sp);
+    out.push(r.im);
+    out.push(bus.video.border & 7);
+    out.extend_from_slice(&ram);
+    Ok(out)
+}
+
+/// Save the machine to a `.sna` file
+pub fn save_sna(bus: &Bus, path: &str) -> Result<(), String> {
+    let data = to_sna(bus)?;
+    std::fs::write(path, data).map_err(|e| format!("cannot write '{}': {}", path, e))
+}
+
 fn le16(data: &[u8], at: usize) -> u16 {
     data[at] as u16 | ((data[at + 1] as u16) << 8)
 }
@@ -314,6 +348,28 @@ fn parse_z80(data: &[u8]) -> Result<Snapshot, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sna_write_then_read_round_trip() {
+        let mut bus = Bus::new();
+        bus.memory.ram[0x8000] = 0xAB;
+        bus.cpu.regs.pc = 0x8123;
+        bus.cpu.regs.sp = 0xFF00;
+        bus.cpu.regs.hl = 0x1234;
+        bus.cpu.regs.im = 1;
+        bus.video.set_border(0, 5);
+        let data = to_sna(&bus).unwrap();
+        assert_eq!(data.len(), 49179);
+        let snap = parse(&data, "x.sna").unwrap();
+        assert_eq!(snap.regs.pc, 0x8123);
+        assert_eq!(snap.regs.sp, 0xFF00);
+        assert_eq!(snap.regs.hl, 0x1234);
+        assert_eq!(snap.regs.im, 1);
+        assert_eq!(snap.border, 5);
+        assert_eq!(snap.ram[0x8000 - 0x4000], 0xAB);
+        // The running machine is not changed
+        assert_eq!(bus.cpu.regs.sp, 0xFF00);
+    }
 
     // ---- helpers to build files
 

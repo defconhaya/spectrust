@@ -9,6 +9,10 @@ pub mod tape;
 pub mod hud;
 pub mod frame_art;
 pub mod monitor;
+pub mod disasm;
+pub mod control;
+#[cfg(feature = "mcp")]
+pub mod mcp;
 pub mod pixel_font;
 
 pub use emulator::{Cpu, Memory, Video, Audio, Emulator};

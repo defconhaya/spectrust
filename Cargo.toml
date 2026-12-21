@@ -8,10 +8,16 @@ license = "MIT"
 [dependencies]
 sdl3 = { version = "0.23", optional = true }
 sdl3-sys = { version = "0.7", optional = true }
+tiny_http = { version = "0.12", optional = true }
+serde_json = { version = "1", optional = true }
+png = { version = "0.17", optional = true }
+base64 = { version = "0.22", optional = true }
 
 [features]
 default = ["video"]
 video = ["sdl3", "sdl3-sys"]
+# MCP server: lets an MCP client inspect and drive the emulator over HTTP
+mcp = ["tiny_http", "serde_json", "png", "base64"]
 # HUD font size: 18 px by default, or 12 px, or 9 px
 font12 = []
 font9 = []
