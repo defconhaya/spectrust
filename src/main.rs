@@ -141,6 +141,20 @@ fn print_usage() {
     println!("  --help, -h             Show this help");
 }
 
+/// Write the recorded keys to `keylog-<start time>.txt` in the current folder and return its name
+#[cfg(feature = "video")]
+fn save_key_log(bus: &Bus) -> std::io::Result<String> {
+    let started = bus.recording_started();
+    let path = format!("keylog-{}.txt", started.replace(':', "").replace('-', ""));
+    let text = format!(
+        "# Spectrust key log, recording started {}\n# columns: frame, milliseconds, key, down|up (frame and ms count from the start)\n{}",
+        started,
+        bus.key_log()
+    );
+    fs::write(&path, text)?;
+    Ok(path)
+}
+
 #[cfg(feature = "video")]
 fn run_with_sdl(bus: Bus, notes: Vec<String>, game: Option<String>, mcp_port: Option<u16>) {
     let sdl_context = match sdl3::init() {
@@ -263,6 +277,7 @@ fn run_with_sdl(bus: Bus, notes: Vec<String>, game: Option<String>, mcp_port: Op
         // sent to the window it belongs to.
         let mut quit = false;
         let mut toggle_monitor = false;
+        let mut toggle_recording = false;
         let mut close_monitor = false;
         let monitor_id = monitor_window.as_ref().map(|m| m.id);
         for event in event_pump.poll_iter() {
@@ -271,6 +286,9 @@ fn run_with_sdl(bus: Bus, notes: Vec<String>, game: Option<String>, mcp_port: Op
                 Event::Quit { .. } => quit = true,
                 Event::KeyDown { keycode: Some(Keycode::F9), repeat: false, .. } => toggle_monitor = true,
                 Event::KeyDown { keycode: Some(Keycode::F9), .. } | Event::KeyUp { keycode: Some(Keycode::F9), .. } => {}
+                // F10 starts and stops the key recorder
+                Event::KeyDown { keycode: Some(Keycode::F10), repeat: false, .. } => toggle_recording = true,
+                Event::KeyDown { keycode: Some(Keycode::F10), .. } | Event::KeyUp { keycode: Some(Keycode::F10), .. } => {}
                 Event::Window { window_id, win_event: WindowEvent::CloseRequested, .. } => {
                     if window_id == main_id {
                         quit = true;
@@ -319,7 +337,33 @@ fn run_with_sdl(bus: Bus, notes: Vec<String>, game: Option<String>, mcp_port: Op
                 _ => {}
             }
         }
+        if toggle_recording {
+            if bus.is_recording() {
+                let n = bus.stop_recording();
+                match save_key_log(&bus) {
+                    Ok(path) => {
+                        println!("Key log saved: {} ({} events)", path, n);
+                        hud.push_toast(&format!("Keys saved: {}", path));
+                    }
+                    Err(e) => {
+                        eprintln!("Cannot save the key log: {}", e);
+                        hud.push_toast("Cannot save the key log");
+                    }
+                }
+            } else {
+                bus.start_recording();
+                println!("Recording keys (F10 stops)");
+                hud.push_toast("Recording keys (F10 stops)");
+            }
+        }
         if quit {
+            // A recording in progress is saved too
+            if bus.is_recording() {
+                bus.stop_recording();
+                if let Ok(path) = save_key_log(&bus) {
+                    println!("Key log saved: {}", path);
+                }
+            }
             break;
         }
         if close_monitor || (toggle_monitor && monitor_window.is_some()) {

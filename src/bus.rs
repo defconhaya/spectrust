@@ -81,6 +81,26 @@ pub struct Bus {
     pub breakpoints: Vec<u16>,
     /// The breakpoint that stopped the last run, until it is taken
     pub break_hit: Option<u16>,
+    /// Keys the user pressed since recording started, if recording is on
+    recording: Option<Vec<KeyEvent>>,
+    /// Frame number at which recording started
+    recording_start: u64,
+    /// Clock time at which recording started
+    recording_clock: std::time::Instant,
+    /// The same moment as a UTC date and time, for the log header
+    recording_utc: String,
+    /// The last finished recording
+    last_recording: Vec<KeyEvent>,
+}
+
+/// A key the user pressed or released. `frame` and `ms` are counted from the start of recording.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KeyEvent {
+    pub frame: u64,
+    /// Milliseconds of real time (not emulated time)
+    pub ms: u64,
+    pub key: String,
+    pub pressed: bool,
 }
 
 impl Bus {
@@ -100,6 +120,11 @@ impl Bus {
             events: VecDeque::new(),
             breakpoints: Vec::new(),
             break_hit: None,
+            recording: None,
+            recording_start: 0,
+            recording_clock: std::time::Instant::now(),
+            recording_utc: String::new(),
+            last_recording: Vec::new(),
         }
     }
 
@@ -261,7 +286,7 @@ impl Bus {
     #[cfg(feature = "video")]
     pub fn key_down(&mut self, keycode: sdl3::keyboard::Keycode) {
         if let Some((row, bit)) = Self::keycode_to_matrix(keycode) {
-            self.keyboard[row] |= 1 << bit;
+            self.user_key(row, bit, true);
         }
     }
 
@@ -269,8 +294,73 @@ impl Bus {
     #[cfg(feature = "video")]
     pub fn key_up(&mut self, keycode: sdl3::keyboard::Keycode) {
         if let Some((row, bit)) = Self::keycode_to_matrix(keycode) {
+            self.user_key(row, bit, false);
+        }
+    }
+
+    /// A key pressed or released by the person at the keyboard. It is recorded when
+    /// recording is on; keys typed by the MCP server never come through here.
+    pub fn user_key(&mut self, row: usize, bit: u8, pressed: bool) {
+        if row >= 8 || bit >= 5 {
+            return;
+        }
+        let was_down = self.keyboard[row] & (1 << bit) != 0;
+        if pressed {
+            self.keyboard[row] |= 1 << bit;
+        } else {
             self.keyboard[row] &= !(1 << bit);
         }
+        // Key repeat sends more key-down events: log only a change
+        if let (Some(rec), true) = (&mut self.recording, was_down != pressed) {
+            if let Some(key) = key_name(row, bit) {
+                rec.push(KeyEvent {
+                    frame: self.frame_no.saturating_sub(self.recording_start),
+                    ms: self.recording_clock.elapsed().as_millis() as u64,
+                    key,
+                    pressed,
+                });
+            }
+        }
+    }
+
+    /// Start recording the keys the user presses. Frames are counted from now.
+    pub fn start_recording(&mut self) {
+        self.recording = Some(Vec::new());
+        self.recording_start = self.frame_no;
+        self.recording_clock = std::time::Instant::now();
+        let unix = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        self.recording_utc = utc_iso(unix);
+    }
+
+    /// UTC date and time at which the current or last recording started, like `2026-12-21T10:15:30Z`
+    pub fn recording_started(&self) -> &str {
+        &self.recording_utc
+    }
+
+    /// Stop recording and keep what was recorded for `key_log`. Returns the number of events.
+    pub fn stop_recording(&mut self) -> usize {
+        if let Some(events) = self.recording.take() {
+            self.last_recording = events;
+        }
+        self.last_recording.len()
+    }
+
+    pub fn is_recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
+    /// The keys recorded so far, or in the last finished recording, as text:
+    /// one line `<frame> <ms> <KEY> down|up` per event. The frame and the milliseconds
+    /// of real time are counted from the start of recording.
+    pub fn key_log(&self) -> String {
+        let events = self.recording.as_ref().unwrap_or(&self.last_recording);
+        let mut text = String::new();
+        for e in events {
+            text.push_str(&format!("{} {} {} {}\n", e.frame, e.ms, e.key, if e.pressed { "down" } else { "up" }));
+        }
+        text
     }
 
     /// Map SDL3 Keycode to Spectrum keyboard matrix (row, bit)
@@ -581,10 +671,44 @@ impl Bus {
 }
 
 
+/// Seconds since 1970-01-01 as a UTC date and time, like `2026-12-21T10:15:30Z`
+fn utc_iso(unix: u64) -> String {
+    let (days, secs) = ((unix / 86_400) as i64, unix % 86_400);
+    // Civil date from a day count (Howard Hinnant's algorithm)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        year, month, day, secs / 3600, secs % 3600 / 60, secs % 60
+    )
+}
+
+/// Letters and digits of the keyboard matrix, one string per row, one char per bit
+const KEY_ROWS: [&str; 8] = ["#ZXCV", "ASDFG", "QWERT", "12345", "09876", "POIUY", "#LKJH", "##MNB"];
+
+/// Name of the key at a keyboard matrix position: the inverse of `key_by_name`
+pub fn key_name(row: usize, bit: u8) -> Option<String> {
+    match (row, bit) {
+        (0, 0) => return Some("CAPS".into()),
+        (7, 1) => return Some("SYMBOL".into()),
+        (6, 0) => return Some("ENTER".into()),
+        (7, 0) => return Some("SPACE".into()),
+        _ => {}
+    }
+    let c = KEY_ROWS.get(row)?.chars().nth(bit as usize)?;
+    (c != '#').then(|| c.to_string())
+}
+
 /// Spectrum keyboard matrix position (row, bit) of a key name: a letter, a digit,
 /// `ENTER` (or `\n`), `SPACE` (or ` `), `CAPS` or `SYMBOL`. Names are not case sensitive.
 pub fn key_by_name(name: &str) -> Option<(usize, u8)> {
-    const ROWS: [&str; 8] = ["#ZXCV", "ASDFG", "QWERT", "12345", "09876", "POIUY", "#LKJH", "##MNB"];
     let upper = name.to_ascii_uppercase();
     match upper.as_str() {
         "CAPS" | "CAPSSHIFT" | "SHIFT" => return Some((0, 0)),
@@ -598,7 +722,7 @@ pub fn key_by_name(name: &str) -> Option<(usize, u8)> {
     if chars.next().is_some() {
         return None;
     }
-    ROWS.iter().enumerate().find_map(|(row, keys)| {
+    KEY_ROWS.iter().enumerate().find_map(|(row, keys)| {
         keys.chars().position(|k| k == c && k != '#').map(|bit| (row, bit as u8))
     })
 }
@@ -608,6 +732,81 @@ mod tests {
     use super::*;
     use crate::emulator::SAMPLES_PER_FRAME;
 
+
+    #[test]
+    fn key_name_is_the_inverse_of_key_by_name() {
+        for row in 0..8 {
+            for bit in 0..5u8 {
+                if let Some(name) = key_name(row, bit) {
+                    assert_eq!(key_by_name(&name), Some((row, bit)), "key {}", name);
+                }
+            }
+        }
+        assert_eq!(key_name(7, 0).as_deref(), Some("SPACE"));
+        assert_eq!(key_name(0, 1).as_deref(), Some("Z"));
+        assert_eq!(key_name(0, 2).as_deref(), Some("X"));
+        assert_eq!(key_name(8, 0), None);
+    }
+
+    #[test]
+    fn user_keys_are_recorded_only_while_recording() {
+        let mut bus = Bus::new();
+        let (z, space) = (key_by_name("Z").unwrap(), key_by_name("SPACE").unwrap());
+        // Not recording: the key works but nothing is logged
+        bus.user_key(z.0, z.1, true);
+        bus.user_key(z.0, z.1, false);
+        assert_eq!(bus.key_log(), "");
+
+        bus.start_recording();
+        assert!(bus.is_recording());
+        bus.frame();
+        bus.frame();
+        bus.user_key(z.0, z.1, true);
+        bus.user_key(z.0, z.1, true); // key repeat: not logged again
+        for _ in 0..3 {
+            bus.frame();
+        }
+        bus.user_key(space.0, space.1, true);
+        bus.user_key(z.0, z.1, false);
+        bus.user_key(space.0, space.1, false);
+        assert_eq!(bus.stop_recording(), 4);
+        assert!(!bus.is_recording());
+        // Lines are `<frame> <ms> <KEY> <down|up>`: the real-time column is not exact
+        let log = bus.key_log();
+        let rows: Vec<Vec<&str>> = log.lines().map(|l| l.split(' ').collect()).collect();
+        let simple: Vec<(&str, &str, &str)> = rows.iter().map(|r| (r[0], r[2], r[3])).collect();
+        assert_eq!(simple, [("2", "Z", "down"), ("5", "SPACE", "down"), ("5", "Z", "up"), ("5", "SPACE", "up")]);
+        let ms: Vec<u64> = rows.iter().map(|r| r[1].parse().unwrap()).collect();
+        assert!(ms.windows(2).all(|w| w[0] <= w[1]), "time goes forward: {:?}", ms);
+
+        // Keys after the end of recording are not added, and a new recording starts empty
+        bus.user_key(z.0, z.1, true);
+        assert_eq!(bus.key_log().lines().count(), 4);
+        bus.start_recording();
+        assert_eq!(bus.key_log(), "");
+    }
+
+    #[test]
+    fn utc_dates() {
+        assert_eq!(utc_iso(0), "1970-01-01T00:00:00Z");
+        assert_eq!(utc_iso(1_700_000_000), "2023-11-14T22:13:20Z");
+        assert_eq!(utc_iso(951_782_400), "2000-02-29T00:00:00Z"); // a leap day
+        let mut bus = Bus::new();
+        bus.start_recording();
+        let started = bus.recording_started();
+        assert!(started.starts_with("20") && started.ends_with('Z') && started.len() == 20, "{}", started);
+    }
+
+    #[test]
+    fn typed_keys_are_not_recorded() {
+        let mut bus = Bus::new();
+        bus.start_recording();
+        bus.press_keys(&["A"], 3).unwrap();
+        for _ in 0..10 {
+            bus.frame();
+        }
+        assert_eq!(bus.key_log(), "");
+    }
 
     #[test]
     fn key_names() {
