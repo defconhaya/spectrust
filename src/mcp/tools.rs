@@ -71,6 +71,7 @@ pub fn list() -> Vec<Value> {
             json!({ "path": { "type": "string", "description": "A path that ends in .sna" } }), &["path"]),
         tool("screenshot", "Take a picture of the screen with its border, as a PNG.", json!({}), &[]),
         tool("screen_text", "Read the screen as 24 lines of 32 characters, by matching the ROM font. Cells that are not characters show as #.", json!({}), &[]),
+        tool("get_key_log", "Read the keys the user pressed in the window while recording (F10 in the window starts and stops it). One line per event: frame, milliseconds of real time, key, down or up. Keys sent by this server are not recorded.", json!({}), &[]),
     ]
 }
 
@@ -265,6 +266,17 @@ pub fn call(name: &str, args: &Value, bus: &mut Bus, ctl: &Control) -> Result<Co
                 "break_hit": bus.break_hit.map(|a| format!("{:04X}", a)),
                 "tape": bus.tape.is_some(),
             }).to_string()))
+        }
+        "get_key_log" => {
+            let log = bus.key_log();
+            let state = if bus.is_recording() { "recording (F10 in the window stops it)" } else { "not recording" };
+            if bus.recording_started().is_empty() {
+                return Ok(text(format!("{}: nothing recorded yet. Press F10 in the emulator window to start.", state)));
+            }
+            Ok(text(format!(
+                "# {}; recording started {}\n# columns: frame, milliseconds, key, down|up (counted from the start)\n{}",
+                state, bus.recording_started(), log
+            )))
         }
         "read_memory" => {
             let addr = addr_arg(args, "addr")?;
@@ -497,6 +509,32 @@ mod tests {
         assert!(bus.breakpoints.is_empty());
         assert!(run("step", json!({"n": 0}), &mut bus, &ctl).is_err());
         assert!(run("run_frames", json!({"n": 501}), &mut bus, &ctl).is_err());
+    }
+
+    #[test]
+    fn key_log_shows_what_the_user_pressed() {
+        let (mut bus, ctl) = (Bus::new(), Control::default());
+        let out = run("get_key_log", json!({}), &mut bus, &ctl).unwrap();
+        assert!(out.contains("nothing recorded yet") && out.contains("F10"), "{}", out);
+
+        bus.start_recording();
+        let x = crate::bus::key_by_name("X").unwrap();
+        bus.user_key(x.0, x.1, true);
+        bus.frame();
+        bus.user_key(x.0, x.1, false);
+        // Keys sent through the tools are not the user's keys
+        run("press_keys", json!({"keys": ["ENTER"]}), &mut bus, &ctl).unwrap();
+        let out = run("get_key_log", json!({}), &mut bus, &ctl).unwrap();
+        assert!(out.contains("recording started 20") && out.starts_with("# recording"), "{}", out);
+        let events: Vec<&str> = out.lines().filter(|l| !l.starts_with('#')).collect();
+        assert_eq!(events.len(), 2, "{}", out);
+        assert!(events[0].ends_with(" X down") && events[0].starts_with("0 "), "{}", out);
+        assert!(events[1].ends_with(" X up") && events[1].starts_with("1 "), "{}", out);
+
+        bus.stop_recording();
+        let out = run("get_key_log", json!({}), &mut bus, &ctl).unwrap();
+        assert!(out.starts_with("# not recording"), "{}", out);
+        assert_eq!(out.lines().filter(|l| !l.starts_with('#')).count(), 2);
     }
 
     #[test]

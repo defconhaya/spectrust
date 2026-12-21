@@ -11,6 +11,7 @@ A ZX Spectrum 48K emulator written in Rust. It uses SDL3 for video, sound and ke
 - Tapes: TAP and TZX, played in real time or loaded at once, with the loading sound
 - A pixel-art CRT frame around the picture, with a volume meter, FPS, tape state and messages
 - A memory monitor in a second window (F9): find memory cells that change, then poke or freeze them
+- A key recorder (F10): logs the keys you press, with frame numbers and times, to a file and to the MCP server
 
 Not done yet: 128K mode, memory contention, 128K snapshots.
 
@@ -132,8 +133,24 @@ The server listens on 127.0.0.1 only. It refuses requests with a `Origin` or `Ho
 | `press_keys`, `type_text` | Use the keyboard. `type_text` types keys, not ASCII: in keyword mode the key `P` gives `PRINT` |
 | `load_file`, `save_snapshot` | Load a `.sna`, `.z80`, `.tap` or `.tzx` file. Save a 48K `.sna` file |
 | `screenshot`, `screen_text` | The screen as a PNG, or as 24 lines of text (matched with the ROM font) |
+| `get_key_log` | The keys you pressed in the window while recording (see below) |
 
 The window shows `Paused` or `Running` in the right bay when a tool pauses or resumes the machine.
+
+## Key recorder
+
+Press F10 in the emulator window to start recording the keys you press. Press F10 again to stop. The recorder saves `keylog-<date and time>.txt` in the current folder, and also saves it if you close the window while it records. Only the keys you press count. Keys sent by the MCP server are not recorded. The `get_key_log` tool returns the same text, so a client can read a recording and replay it.
+
+The file starts with two comment lines: the UTC time at which recording started, and the column names. Then there is one line for each press or release:
+
+```
+# Spectrust key log, recording started 2026-12-21T10:15:30Z
+# columns: frame, milliseconds, key, down|up (frame and ms count from the start)
+0 412 Z down
+31 1002 Z up
+```
+
+The frame number is the emulated frame (50 per second) and the milliseconds are real time. Both count from the start of recording, so add the milliseconds to the start time to get the clock time of a key. When the emulator is paused, the frame number stops but the milliseconds go on.
 
 ## License
 
