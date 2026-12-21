@@ -43,6 +43,7 @@ fn main() {
     let mut capture_dir = "captures".to_string();
     let mut capture_frames = 10u32;
     let mut files = Files::default();
+    let mut mcp_port: Option<u16> = None;
     
     let mut i = 1;
     while i < args.len() {
@@ -64,6 +65,16 @@ fn main() {
                 print_usage();
                 return;
             }
+            "--mcp-port" => match args.get(i + 1).and_then(|p| p.parse::<u16>().ok()) {
+                Some(p) => {
+                    mcp_port = Some(p);
+                    i += 1;
+                }
+                None => {
+                    eprintln!("--mcp-port needs a port number, for example --mcp-port 8765");
+                    std::process::exit(1);
+                }
+            },
             "--no-fast-load" => files.no_fast_load = true,
             "--no-autoload" => files.no_autoload = true,
             "--mute-tape" => files.mute_tape = true,
@@ -81,6 +92,11 @@ fn main() {
         i += 1;
     }
     
+    #[cfg(not(feature = "mcp"))]
+    if mcp_port.is_some() {
+        eprintln!("This build has no MCP server. Build with --features mcp.");
+        std::process::exit(1);
+    }
 
     let bus = new_bus(&files);
 
@@ -98,11 +114,12 @@ fn main() {
         }
         // The memory monitor keeps its poke file next to the game file
         let game = files.snapshot.or(files.tape).map(|p| p.to_string());
-        run_with_sdl(bus, notes, game);
+        run_with_sdl(bus, notes, game, mcp_port);
     }
     
     #[cfg(not(feature = "video"))]
     {
+        let _ = mcp_port;
         run_headless(bus);
     }
 }
@@ -119,12 +136,13 @@ fn print_usage() {
     println!("  --capture-frames N     Number of frames to capture (default: 10)");
     println!("  --no-fast-load         Play tape blocks in real time (shows the loading stripes)");
     println!("  --mute-tape            Do not play the tape signal through the speaker");
+    println!("  --mcp-port N           Start an MCP server on 127.0.0.1:N (needs a build with --features mcp)");
     println!("  --no-autoload          Do not type LOAD \"\" when a tape is given");
     println!("  --help, -h             Show this help");
 }
 
 #[cfg(feature = "video")]
-fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
+fn run_with_sdl(bus: Bus, notes: Vec<String>, game: Option<String>, mcp_port: Option<u16>) {
     let sdl_context = match sdl3::init() {
         Ok(ctx) => ctx,
         Err(e) => {
@@ -218,9 +236,28 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
     let main_id = canvas.window().id();
     let mut monitor_window: Option<MonitorWindow> = None;
 
+    // The machine is shared with the MCP server thread, when there is one. The loop
+    // below holds the lock for the work of a frame and lets go of it while it sleeps.
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(bus));
+    let control = std::sync::Arc::new(spectrust::control::Control::default());
+    let mut was_paused = false;
+    if let Some(port) = mcp_port {
+        #[cfg(feature = "mcp")]
+        match spectrust::mcp::start(port, shared.clone(), control.clone()) {
+            Ok(addr) => {
+                println!("MCP server: http://{}/mcp", addr);
+                hud.push_toast(&format!("MCP server on port {}", addr.port()));
+            }
+            Err(e) => eprintln!("{}", e),
+        }
+        #[cfg(not(feature = "mcp"))]
+        let _ = port;
+    }
+
     // Main emulation loop
     loop {
         let frame_start = Instant::now();
+        let mut bus = shared.lock().unwrap_or_else(|e| e.into_inner());
 
         // Handle events. The two windows share one event queue, so each event is
         // sent to the window it belongs to.
@@ -291,9 +328,21 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
             monitor_window = MonitorWindow::open(&video_subsystem, canvas.window(), &text_input);
         }
 
-        // Run one frame (~69888 T-states). Frozen values are written back after it.
-        bus.frame();
-        monitor.apply_frozen(&mut bus.memory);
+        // Run one frame (~69888 T-states), unless the MCP server paused the machine.
+        // Frozen values are written back after it.
+        let paused = control.paused.load(std::sync::atomic::Ordering::SeqCst);
+        if paused != was_paused {
+            hud.push_toast(if paused { "Paused" } else { "Running" });
+            was_paused = paused;
+        }
+        if !paused {
+            bus.frame();
+            monitor.apply_frozen(&mut bus.memory);
+            // A breakpoint stops the run
+            if bus.break_hit.is_some() {
+                control.paused.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
         monitor.tick();
         hud.set_frozen(monitor.frozen_count() > 0);
 
@@ -302,7 +351,7 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
         if let Some(stream) = &audio_stream {
             // Skip a frame of audio if more than 4 frames are already queued (keeps latency low)
             let queued = stream.queued_bytes().unwrap_or(0) as usize;
-            if queued < 4 * SAMPLES_PER_FRAME * 2 {
+            if queued < 4 * SAMPLES_PER_FRAME * 2 && !samples.is_empty() {
                 let _ = stream.put_data_i16(&samples);
             }
         }
@@ -328,6 +377,9 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
             mon.show(&event_pump);
         }
 
+        // Let go of the machine while sleeping, so the MCP server can use it
+        drop(bus);
+
         // Frame timing
         frame_count += 1;
         let elapsed = frame_start.elapsed();
@@ -346,8 +398,8 @@ fn run_with_sdl(mut bus: Bus, notes: Vec<String>, game: Option<String>) {
         }
     }
     
-    println!("
-Exiting... Total T-states: {}", bus.cpu.t_states);
+    let t_states = shared.lock().unwrap_or_else(|e| e.into_inner()).cpu.t_states;
+    println!("\nExiting... Total T-states: {}", t_states);
 }
 
 /// The second window, with the memory monitor. It has no renderer: the pixels of
@@ -442,49 +494,10 @@ fn open_audio(sdl_context: &sdl3::Sdl) -> Option<sdl3::audio::AudioStreamOwner> 
 
 #[cfg(feature = "video")]
 fn render_frame(canvas: &mut sdl3::render::WindowCanvas, texture: &mut sdl3::render::Texture, video: &spectrust::Video) {
-    const SCREEN_W: u32 = 256;
-    const SCREEN_H: u32 = 192;
-    const BORDER: u32 = spectrust::emulator::BORDER_SIZE as u32;
-    const TOTAL_W: u32 = SCREEN_W + BORDER * 2;
-    const TOTAL_H: u32 = SCREEN_H + BORDER * 2;
-    
-    let fb = &video.framebuffer;
-    let pixels = &fb.pixels;
-    
-    texture.with_lock(None, |buffer: &mut [u8], pitch: usize| {
-        for y in 0..TOTAL_H as usize {
-            // The border colour can change from row to row (tape loading stripes)
-            let bc = fb.colors[(video.border_rows[y] & 7) as usize];
-            let border_color = [(bc >> 16) as u8, (bc >> 8) as u8, bc as u8];
-            for x in 0..TOTAL_W as usize {
-                let idx = y * pitch + x * 3;
-                
-                if x < BORDER as usize 
-                    || x >= (BORDER + SCREEN_W) as usize
-                    || y < BORDER as usize
-                    || y >= (BORDER + SCREEN_H) as usize {
-                    buffer[idx] = border_color[0];
-                    buffer[idx + 1] = border_color[1];
-                    buffer[idx + 2] = border_color[2];
-                } else {
-                    let sx = x - BORDER as usize;
-                    let sy = y - BORDER as usize;
-                    let pixel_idx = (sy * SCREEN_W as usize + sx) * 3;
-                    
-                    if pixel_idx + 2 < pixels.len() {
-                        buffer[idx] = pixels[pixel_idx];
-                        buffer[idx + 1] = pixels[pixel_idx + 1];
-                        buffer[idx + 2] = pixels[pixel_idx + 2];
-                    } else {
-                        buffer[idx] = 0;
-                        buffer[idx + 1] = 0;
-                        buffer[idx + 2] = 0;
-                    }
-                }
-            }
-        }
-    }).unwrap();
-    
+    texture
+        .with_lock(None, |buffer: &mut [u8], pitch: usize| video.compose_rgb(buffer, pitch))
+        .unwrap();
+
     // The picture goes into the opening of the frame, one window pixel per picture pixel
     let screen = hud::screen_region();
     let opening = Rect::new(screen.x as i32, screen.y as i32, screen.w as u32, screen.h as u32);

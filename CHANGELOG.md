@@ -8,6 +8,7 @@
 - **Memory monitor**: Press F9 to open a second window next to the main window. Use it to find the memory cell that holds the lives or the energy of a game. You can search for an exact value, for an unknown value that changed, and for a value that went up or down by N. You can also compare with the previous step. The sizes are 8-bit, 16-bit and BCD. Poke a cell once, or freeze it. A frozen cell is written again at the end of each frame. The window also shows the Z80 registers and a hex dump. The poke list is saved next to the game file, in a `.pokes` file. The left key of the frame lights up while any cell is frozen.
 - **Tape events**: The right bay reports tape activity, including fast loads, so you can see what the tape is doing.
 - **Pixel font**: The HUD text uses the Pixeloid Sans font at 18 px. Build with `--features font12` or `--features font9` for smaller text.
+- **MCP server**: Build with `--features mcp` and run `spectrust --mcp-port 8765` to let an MCP client, such as Claude Code, inspect and drive the emulator over HTTP. Tools read and write memory and registers, disassemble, pause, step, run frames, set breakpoints, type keys, load files, save a 48K SNA snapshot, and take a screenshot as a PNG or as text. The server listens on 127.0.0.1 only and refuses non-local `Origin` and `Host` headers. The disassembler now lives in the library and is shared with the `disasm` tool.
 
 ## 0.1.0—16 December 2026
 
